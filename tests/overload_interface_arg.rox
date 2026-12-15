@@ -1,0 +1,49 @@
+// An argument whose type implements an interface picks the overload taking
+// that interface: implemented directly, inherited from a parent type, or
+// through an interface that extends it.  At compile time, and at run time
+// through an untyped wrapper.
+
+type Shape interface:
+    func area() -> real
+
+type Solid interface extends Shape:
+    func volume() -> real
+
+type Square object implements Shape:
+    var side :real = 2.0
+    func area() -> real:
+        return side * side
+
+type BigSquare object extends Square:
+    var scale :real = 2.0
+
+type Cube object implements Solid:
+    var side :real = 2.0
+    func area() -> real:
+        return side * side * 6.0
+    func volume() -> real:
+        return side * side * side
+
+func f(x :Shape):
+    return 'f(Shape)'
+
+func f(x :string):
+    return 'f(string)'
+
+func via(x):
+    return f(x)
+
+var s = Square()
+var b = BigSquare()
+var c = Cube()
+
+print('compile time')
+print(f(s))
+print(f(b))
+print(f(c))
+
+print('run time')
+print(via(s))
+print(via(b))
+print(via(c))
+print(via('s'))

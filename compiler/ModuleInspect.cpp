@@ -1931,7 +1931,7 @@ Value ModuleInspect::inspect_call_builtin(ArgsView args)
         argInfos.reserve(callArgs.size());
         for (size_t i = 0; i < callArgs.size(); ++i) {
             OverloadResolver::ArgInfo info;
-            info.type = valueRuntimeType(callArgs[i]);
+            info.value = callArgs[i];
             const ustring& name = i < callNames.size() ? callNames[i] : ustring();
             if (!name.isEmpty()) {
                 info.isNamed = true;
@@ -1940,7 +1940,7 @@ Value ModuleInspect::inspect_call_builtin(ArgsView args)
             argInfos.push_back(info);
         }
 
-        OverloadResolver resolver(&vm());
+        OverloadResolver resolver;
         auto rr = resolver.resolve(cands, argInfos,
                                    /*staticDispatchAttempt=*/false,
                                    /*strictMode=*/true);

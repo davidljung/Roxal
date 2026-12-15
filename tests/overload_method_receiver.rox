@@ -1,0 +1,41 @@
+// The overloads of a method are those of the object it is called on.  Dog
+// replaces Animal's overloads, declaring them in another order, so a choice
+// made against Animal's must not be applied to Dog's.
+
+type Animal object:
+    func handle(x :int):
+        return 'animal-int'
+    func handle(x :string):
+        return 'animal-string'
+
+type Dog object extends Animal:
+    func handle(x :string):
+        return 'dog-string'
+    func handle(x :int):
+        return 'dog-int'
+
+type Pen object:
+    var animal :Animal
+
+func make() -> Animal:
+    return Dog()
+
+// a variable and a property declared with the parent type
+var declared :Animal = Dog()
+print(declared.handle(5))
+print(declared.handle('s'))
+
+var pen = Pen(Dog())
+print(pen.animal.handle(5))
+print(pen.animal.handle('s'))
+
+// the result of a call declared to return the parent type
+print(make().handle(5))
+print(make().handle('s'))
+
+// an undeclared variable that has held the parent type
+var changed = Animal()
+print(changed.handle(5))
+changed = Dog()
+print(changed.handle(5))
+print(changed.handle('s'))

@@ -1,0 +1,69 @@
+// An argument of a subtype picks the overload taking its parent type, not
+// another overload the argument could only be converted to.  Each choice is
+// made twice: at compile time, where the argument's type is known, and at run
+// time, through an untyped wrapper that leaves the choice to the call.
+
+type Base object:
+    var a :int = 1
+
+type Derived object extends Base:
+    var b :int = 2
+
+type Grand object extends Derived:
+    var c :int = 3
+
+func f(x :Base):
+    return 'f(Base)'
+
+func f(x :int):
+    return 'f(int)'
+
+func h(x :Base):
+    return 'h(Base)'
+
+func h(x :string):
+    return 'h(string)'
+
+// the nearest parent wins over a further one
+func n(x :Base):
+    return 'n(Base)'
+
+func n(x :Derived):
+    return 'n(Derived)'
+
+func make() -> Derived:
+    return Derived()
+
+func via_f(x):
+    return f(x)
+
+func via_h(x):
+    return h(x)
+
+func via_n(x):
+    return n(x)
+
+var d = Derived()
+var g = Grand()
+
+print('compile time')
+print(h(d))
+print(h(g))
+print(h(Derived()))
+print(h(make()))
+print(f(d))
+print(f(g))
+print(f(make()))
+print(n(d))
+print(n(g))
+
+print('run time')
+print(via_h(d))
+print(via_h(g))
+print(via_h('s'))
+print(via_f(d))
+print(via_f(g))
+print(via_f(5))
+print(via_n(Base()))
+print(via_n(d))
+print(via_n(g))

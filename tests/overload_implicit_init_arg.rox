@@ -1,0 +1,29 @@
+// An argument that the parameter's type can be built from, through an
+// `implicit` init, picks that overload over one it can't be converted to.
+// At compile time, and at run time through an untyped wrapper.
+
+type Source object:
+    var v :int = 7
+
+type Target object:
+    var w :int = 0
+    implicit proc init(s :Source):
+        this.w = s.v
+
+func f(x :Target):
+    return "f(Target) {x.w}"
+
+func f(x :int):
+    return 'f(int)'
+
+func via(x):
+    return f(x)
+
+var s = Source()
+
+print('compile time')
+print(f(s))
+
+print('run time')
+print(via(s))
+print(via(3))

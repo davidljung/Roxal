@@ -3,6 +3,7 @@
 #include <compiler/Object.h>
 #include <core/AST.h>
 
+#include <algorithm>
 #include <sstream>
 
 
@@ -29,214 +30,405 @@ enum class ArgRank : uint8_t {
     StrictImplicitConv       = 2,
     Untyped                  = 3,
     NonStrictImplicitConv    = 4,
-    UserDefinedImplicitConv  = 5,  // operator T() / implicit init(S) — runtime-verified
-    VariadicAbsorb           = 6,
+    UserDefinedImplicitConv  = 5,  // implicit operator T() / implicit init(S)
+    ObjectToString           = 6,  // an object with no such operator, rendered
+    VariadicAbsorb           = 7,
     Incompatible             = 255
 };
 
 
-// Look for a method on `obj`'s type that exactly matches `methodName` and
-// is marked `implicit`. Walks the extends chain. Returns true if found
-// and (when checkArity1Init is true) the matched method has arity 1
-// (single-arg init) whose first param's type matches expectedParamBuiltin
-// (and expectedParamObjName when non-empty).
-//
-// `expectedParamObjName` is passed by value (ustring is a string
-// handle, cheap to copy) — empty means "don't constrain by name" for
-// non-object-typed sources. This avoids needing a nullable ObjectType
-// pointer parameter.
-static bool hasImplicitMethod(const ObjectType&         obj,
-                              const ustring& methodName,
-                              bool                      checkArity1Init,
-                              const ustring& expectedParamObjName,
-                              type::BuiltinType         expectedParamBuiltin)
+// How an argument suits a parameter.
+struct ArgMatch {
+    ArgRank  rank      = ArgRank::Incompatible;
+    uint32_t distance  = 0;      // Subtype: steps up from the argument's type
+    // The types known don't settle it.  `rank` and `distance` are then the
+    // best it could turn out to be.
+    bool     uncertain = false;
+};
+
+static bool isObjectOrActor(BuiltinType t)
 {
-    for (const auto& mi : obj.methods) {
-        if (mi.name != methodName) continue;
-        if (!ast::hasModifier(mi.methodModifiers, ast::MethodModifier::Implicit)) continue;
-        if (!mi.funcType) continue;
-        if (checkArity1Init) {
-            if (mi.funcType->params.size() != 1) continue;
-            if (!mi.funcType->params[0].has_value()) continue;
-            auto& p = mi.funcType->params[0].value();
-            if (!p.type.has_value() || !p.type.value()) continue;
-            if (p.type.value()->builtin != expectedParamBuiltin) continue;
-            if (!expectedParamObjName.isEmpty() &&
-                (!p.type.value()->obj.has_value() ||
-                 p.type.value()->obj.value().name != expectedParamObjName))
-                continue;
-        }
-        return true;
-    }
-    if (obj.extends.has_value() && obj.extends.value() &&
-        obj.extends.value()->obj.has_value())
-    {
-        return hasImplicitMethod(obj.extends.value()->obj.value(),
-                                 methodName, checkArity1Init,
-                                 expectedParamObjName, expectedParamBuiltin);
-    }
-    return false;
+    return t == BuiltinType::Object || t == BuiltinType::Actor;
+}
+
+static bool isQualified(const ustring& typeName)
+{
+    return typeName.indexOf(u'.') >= 0;
+}
+
+static ustring lastComponent(const ustring& typeName)
+{
+    return typeName.tempSubString(typeName.lastIndexOf(u'.') + 1);
+}
+
+static ustring conversionOperatorTo(const ustring& typeName)
+{
+    return ustring("operator->") + lastComponent(typeName);
+}
+
+static ustring conversionOperatorTo(BuiltinType t)
+{
+    return ustring("operator->") + toUnicodeString(type::to_string(t));
 }
 
 
-// True if there's a plausible user-defined implicit conversion from
-// srcType to dstType. Two paths are checked:
-//   - src has `implicit operator->{dstName}()`
-//   - dst has `implicit init(src)`
-// Returns true if we can PROVE a path exists. Returns false only when we
-// have full type info on BOTH sides and have proved no path exists.
-// Returns true permissively in other cases — TypeDeducer's metadata may
-// be incomplete and the runtime tryConvertValue is still the final
-// gatekeeper, so a false negative here would silently prune a valid
-// overload.
-static bool userDefinedImplicitConvFeasible(const ptr<type::Type>& srcType,
-                                            const ptr<type::Type>& dstType)
+// ---- Compile time: from what the type::Types describe ----------------------
+
+// Answers about a type that may be known only in part.
+enum class Known { No, Yes, Unknown };
+
+static Known either(Known a, Known b)
 {
-    if (!srcType || !dstType) return true;
+    if (a == Known::Yes || b == Known::Yes) return Known::Yes;
+    if (a == Known::Unknown || b == Known::Unknown) return Known::Unknown;
+    return Known::No;
+}
 
-    bool srcIsObj = (srcType->builtin == type::BuiltinType::Object ||
-                     srcType->builtin == type::BuiltinType::Actor);
-    bool dstIsObj = (dstType->builtin == type::BuiltinType::Object ||
-                     dstType->builtin == type::BuiltinType::Actor);
-
-    bool srcInfoOk = !srcIsObj || srcType->obj.has_value();
-    bool dstInfoOk = !dstIsObj || dstType->obj.has_value();
-
-    // Without complete type info on the relevant side(s), stay permissive.
-    if (!srcInfoOk || !dstInfoOk)
-        return true;
-
-    // Source-side check: src has `implicit operator->{dst}()`?
-    if (srcIsObj) {
-        ustring convNameTarget;
-        if (dstIsObj) {
-            convNameTarget = dstType->obj.value().name;
-        } else {
-            std::string s = type::to_string(dstType->builtin);
-            convNameTarget = toUnicodeString(s);
+// Whether `t` is, extends or implements the type named `name`, and in how many
+// steps.
+static Known isOrDescendsFrom(const type::Type& t, const ustring& name, uint32_t& distance)
+{
+    if (t.obj.has_value()) {
+        const ustring& own = t.obj->name;
+        if (own == name) {
+            distance = 0;
+            return Known::Yes;
         }
-        ustring operatorConvName = ustring("operator->") + convNameTarget;
-        if (hasImplicitMethod(srcType->obj.value(), operatorConvName,
-                              /*checkArity1Init=*/false,
-                              ustring(), type::BuiltinType::Nil))
+        // `mod.T` and `T` may be one type or two
+        if ((isQualified(own) || isQualified(name)) && lastComponent(own) == lastComponent(name))
+            return Known::Unknown;
+    }
+
+    const ObjectType* details = t.objectDetails();
+    if (!details)
+        return Known::Unknown;
+
+    Known result = Known::No;
+    auto consider = [&](const ptr<type::Type>& parent) {
+        uint32_t d = 0;
+        Known k = parent ? isOrDescendsFrom(*parent, name, d) : Known::Unknown;
+        if (k == Known::Yes && (result != Known::Yes || d + 1 < distance))
+            distance = d + 1;
+        result = either(result, k);
+    };
+    if (details->extends.has_value())
+        consider(details->extends.value());
+    for (const auto& iface : details->implements)
+        consider(iface);
+    return result;
+}
+
+// Whether `t` has, or inherits, the implicit conversion operator `name`.
+static Known hasImplicitOperator(const type::Type& t, const ustring& name)
+{
+    const ObjectType* details = t.objectDetails();
+    if (!details)
+        return Known::Unknown;
+    for (const auto& method : details->methods)
+        if (method.name == name)
+            return ast::hasModifier(method.methodModifiers, ast::MethodModifier::Implicit)
+                       ? Known::Yes : Known::No;
+    if (!details->extends.has_value())
+        return Known::No;
+    return details->extends.value() ? hasImplicitOperator(*details->extends.value(), name)
+                                    : Known::Unknown;
+}
+
+static ArgMatch matchType(const type::Type& param, const type::Type& arg,
+                          bool strictMode, bool userConversions);
+
+// Whether `target` has an implicit init taking an `arg`.
+static Known hasImplicitInitFrom(const type::Type& target, const type::Type& arg)
+{
+    if (target.declaration && target.declaration->builtin == BuiltinType::Enum)
+        return Known::No;
+    const ObjectType* details = target.objectDetails();
+    if (!details)
+        return Known::Unknown;
+    bool declaresInit = false;
+    Known result = Known::No;
+    for (const auto& method : details->methods) {
+        if (method.name != ustring("init"))
+            continue;
+        declaresInit = true;
+        if (!ast::hasModifier(method.methodModifiers, ast::MethodModifier::Implicit)
+            || !method.funcType || method.funcType->params.size() != 1)
+            continue;
+        const auto& p = method.funcType->params[0];
+        if (!p.has_value() || !p->type.has_value() || !p->type.value())
+            return Known::Yes;   // takes anything
+        ArgMatch m = matchType(*p->type.value(), arg, /*strictMode=*/true, /*userConversions=*/false);
+        if (m.rank != ArgRank::Incompatible)
+            result = either(result, m.uncertain ? Known::Unknown : Known::Yes);
+    }
+    // a type's own inits hide its parent's
+    if (declaresInit || !details->extends.has_value())
+        return result;
+    return details->extends.value() ? hasImplicitInitFrom(*details->extends.value(), arg)
+                                    : Known::Unknown;
+}
+
+static ArgMatch matchType(const type::Type& param, const type::Type& arg,
+                          bool strictMode, bool userConversions)
+{
+    auto certain = [](ArgRank rank, uint32_t distance = 0) { return ArgMatch{ rank, distance, false }; };
+    auto atBest  = [](ArgRank rank, uint32_t distance = 0) { return ArgMatch{ rank, distance, true }; };
+    auto byUserConversion = [&](Known k) {
+        if (!userConversions || k == Known::No)
+            return certain(ArgRank::Incompatible);
+        return k == Known::Yes ? certain(ArgRank::UserDefinedImplicitConv)
+                               : atBest(ArgRank::UserDefinedImplicitConv);
+    };
+
+    const bool argIsObject = isObjectOrActor(arg.builtin);
+
+    if (isObjectOrActor(param.builtin)) {   // any named type, including an enum
+        if (!param.obj.has_value())
+            return atBest(ArgRank::Exact);
+        const ustring& name = param.obj->name;
+
+        if (argIsObject) {
+            if (!arg.obj.has_value())
+                return atBest(ArgRank::Exact);
+            uint32_t distance = 0;
+            switch (isOrDescendsFrom(arg, name, distance)) {
+                case Known::Yes:
+                    return certain(distance == 0 ? ArgRank::Exact : ArgRank::Subtype, distance);
+                case Known::Unknown:
+                    return isQualified(name) ? atBest(ArgRank::Exact) : atBest(ArgRank::Subtype, 1);
+                case Known::No:
+                    break;
+            }
+            return byUserConversion(either(hasImplicitOperator(arg, conversionOperatorTo(name)),
+                                           hasImplicitInitFrom(param, arg)));
+        }
+        if (arg.builtin == BuiltinType::Enum) {
+            if (!arg.enumer.has_value())
+                return atBest(ArgRank::Exact);
+            if (arg.enumer->name == name)
+                return certain(ArgRank::Exact);
+            if (isQualified(name) && arg.enumer->name == lastComponent(name))
+                return atBest(ArgRank::Exact);
+        }
+        else if (type::convertibleTo(arg.builtin, param.builtin, /*strict=*/true))   // nil
+            return certain(ArgRank::StrictImplicitConv);
+        return byUserConversion(hasImplicitInitFrom(param, arg));
+    }
+
+    if (param.builtin == arg.builtin)
+        return certain(ArgRank::Exact);
+
+    if (argIsObject) {
+        Known hasOperator = hasImplicitOperator(arg, conversionOperatorTo(param.builtin));
+        if (userConversions && hasOperator != Known::No)
+            return byUserConversion(hasOperator);
+        if (userConversions && param.builtin == BuiltinType::String)
+            return certain(ArgRank::ObjectToString);
+        if (!strictMode && (param.builtin == BuiltinType::Dict || param.builtin == BuiltinType::Range))
+            return certain(ArgRank::NonStrictImplicitConv);
+        return certain(ArgRank::Incompatible);
+    }
+
+    if (type::convertibleTo(arg.builtin, param.builtin, /*strict=*/true))
+        return certain(ArgRank::StrictImplicitConv);
+    if (!strictMode && type::convertibleTo(arg.builtin, param.builtin, /*strict=*/false))
+        return certain(ArgRank::NonStrictImplicitConv);
+    return certain(ArgRank::Incompatible);
+}
+
+
+// ---- Run time: from the actual types ---------------------------------------
+
+// The type of an object, actor or enum value; null for any other value.
+static ObjObjectType* declaredTypeOf(const Value& v)
+{
+    if (v.isEnum()) {
+        auto it = ObjObjectType::enumTypes.find(v.enumTypeId());
+        return it == ObjObjectType::enumTypes.end() ? nullptr : it->second;
+    }
+    if (isObjectInstance(v))
+        return asObjectType(asObjectInstance(v)->instanceType);
+    if (isActorInstance(v))
+        return asObjectType(asActorInstance(v)->instanceType);
+    return nullptr;
+}
+
+static ObjObjectType* asNamedType(const Value& v)
+{
+    return (isObjectType(v) || isEnumType(v)) ? static_cast<ObjObjectType*>(v.asObj()) : nullptr;
+}
+
+// The type that `name` (`T`, `mod.T` or `Outer.T`) has in the module where
+// `function` is declared; null when it isn't a name of that module.
+static ObjObjectType* resolveTypeName(ObjFunction* function, const ustring& name)
+{
+    Value found = function ? function->moduleType.strongRef() : Value::nilVal();
+    int32_t start = 0;
+    while (start <= name.length()) {
+        int32_t dot = name.indexOf(ustring("."), start);
+        int32_t end = dot < 0 ? name.length() : dot;
+        ustring part(name.tempSubString(start, end - start));
+        if (isModuleType(found)) {
+            auto var = asModuleType(found)->vars.load(part);
+            if (!var.has_value())
+                return nullptr;
+            found = var.value();
+        }
+        else if (auto* outer = asNamedType(found)) {
+            auto it = outer->nestedTypes.find(part.hashCode());
+            if (it == outer->nestedTypes.end())
+                return nullptr;
+            found = it->second.type;
+        }
+        else
+            return nullptr;
+        start = end + 1;
+    }
+    return asNamedType(found);
+}
+
+// The fewest steps from `t` up to a type satisfying `isTarget`, or -1.
+template<typename Pred>
+static int64_t stepsUpTo(ObjObjectType* t, const Pred& isTarget)
+{
+    if (isTarget(t))
+        return 0;
+    int64_t best = -1;
+    auto consider = [&](const Value& parent) {
+        if (!isObjectType(parent))
+            return;
+        int64_t d = stepsUpTo(asObjectType(parent), isTarget);
+        if (d >= 0 && (best < 0 || d + 1 < best))
+            best = d + 1;
+    };
+    consider(t->superType);
+    for (const Value& iface : t->implementedInterfaces)
+        consider(iface);
+    return best;
+}
+
+// The overloads of method `name` that calls on a `t` see: those of the nearest
+// type up the chain that declares any.
+static const std::vector<ObjObjectType::Method>* visibleOverloads(ObjObjectType* t, const ustring& name)
+{
+    const int32_t hash = name.hashCode();
+    while (t) {
+        auto it = t->methods.find(hash);
+        if (it != t->methods.end() && !it->second.overloads.empty())
+            return &it->second.overloads;
+        t = isObjectType(t->superType) ? asObjectType(t->superType) : nullptr;
+    }
+    return nullptr;
+}
+
+static bool hasImplicitOperator(ObjObjectType* t, const ustring& name)
+{
+    auto* overloads = visibleOverloads(t, name);
+    if (!overloads || !isClosure(overloads->front().closure))
+        return false;
+    return ast::hasModifier(asFunction(asClosure(overloads->front().closure)->function)->methodModifiers,
+                            ast::MethodModifier::Implicit);
+}
+
+static ArgMatch matchValue(const type::Type& param, ObjFunction* function, const Value& arg,
+                           bool strictMode, bool userConversions);
+
+static bool hasImplicitInitFrom(ObjObjectType* target, const Value& arg)
+{
+    auto* overloads = visibleOverloads(target, ustring("init"));
+    if (!overloads)
+        return false;
+    for (const auto& method : *overloads) {
+        if (!isClosure(method.closure))
+            continue;
+        ObjFunction* init = asFunction(asClosure(method.closure)->function);
+        if (init->arity != 1
+            || !ast::hasModifier(init->methodModifiers, ast::MethodModifier::Implicit))
+            continue;
+        if (!init->funcType.has_value() || !init->funcType.value()->func.has_value())
+            return true;
+        const auto& params = init->funcType.value()->func->params;
+        if (params.empty() || !params[0].has_value() || !params[0]->type.has_value() || !params[0]->type.value())
+            return true;   // takes anything
+        if (matchValue(*params[0]->type.value(), init, arg, /*strictMode=*/true,
+                       /*userConversions=*/false).rank != ArgRank::Incompatible)
             return true;
     }
-
-    // Target-side check: dst has `implicit init(src)`?
-    if (dstIsObj) {
-        ustring srcObjName = (srcIsObj && srcType->obj.has_value())
-                                        ? srcType->obj.value().name
-                                        : ustring();
-        if (hasImplicitMethod(dstType->obj.value(),
-                              ustring("init"),
-                              /*checkArity1Init=*/true,
-                              srcObjName, srcType->builtin))
-            return true;
-    }
-
-    // Both sides fully checked, neither path matched.
     return false;
 }
 
-
-// Walk the extends/implements chain of an object type looking for a name match.
-static bool objectTypeChainContains(const ObjectType& sub, const ustring& targetName)
+// `function` is the one declaring the parameter, in whose module its type is
+// named.
+static ArgMatch matchValue(const type::Type& param, ObjFunction* function, const Value& arg,
+                           bool strictMode, bool userConversions)
 {
-    if (sub.name == targetName)
-        return true;
+    ptr<type::Type> argType = valueRuntimeType(arg);
+    if (!argType)
+        return ArgMatch{ ArgRank::Exact };   // a kind of value not ranked
 
-    if (sub.extends.has_value()) {
-        auto& parent = sub.extends.value();
-        if (parent && parent->obj.has_value()) {
-            if (objectTypeChainContains(parent->obj.value(), targetName))
-                return true;
+    ObjObjectType* actual = declaredTypeOf(arg);
+
+    if (isObjectOrActor(param.builtin)) {    // any named type, including an enum
+        if (!param.obj.has_value())
+            return ArgMatch{ isObjectOrActor(argType->builtin) ? ArgRank::Exact : ArgRank::Incompatible };
+        const ustring& name = param.obj->name;
+        ObjObjectType* target = resolveTypeName(function, name);
+
+        if (actual) {
+            int64_t steps = target ? stepsUpTo(actual, [&](ObjObjectType* t) { return t == target; }) : -1;
+            if (steps < 0) {
+                // By name, for a type that isn't a name of the module (it is
+                // local to a function), or that a remote actor has its own
+                // copy of.
+                const ustring last = lastComponent(name);
+                steps = stepsUpTo(actual, [&](ObjObjectType* t) { return t->name == last; });
+                if (steps >= 0 && target)
+                    steps += 1000;   // the type itself is better
+            }
+            if (steps >= 0)
+                return ArgMatch{ steps == 0 ? ArgRank::Exact : ArgRank::Subtype, uint32_t(steps) };
         }
+        else if (type::convertibleTo(argType->builtin, param.builtin, /*strict=*/true))   // nil
+            return ArgMatch{ ArgRank::StrictImplicitConv };
+
+        bool converts = userConversions
+            && ((actual && !arg.isEnum() && hasImplicitOperator(actual, conversionOperatorTo(name)))
+                || (target && !target->isEnumeration && hasImplicitInitFrom(target, arg)));
+        return ArgMatch{ converts ? ArgRank::UserDefinedImplicitConv : ArgRank::Incompatible };
     }
 
-    for (auto& iface : sub.implements) {
-        if (iface && iface->obj.has_value()) {
-            if (objectTypeChainContains(iface->obj.value(), targetName))
-                return true;
-        }
-    }
-
-    return false;
+    // The builtin conversions don't depend on more than the argument's builtin
+    // type, except that an object has only the operators its type declares.
+    if (actual && !arg.isEnum() && userConversions
+        && hasImplicitOperator(actual, conversionOperatorTo(param.builtin)))
+        return ArgMatch{ ArgRank::UserDefinedImplicitConv };
+    if (actual && !arg.isEnum())
+        argType->obj->complete = true;   // ... and that has been looked at
+    return matchType(param, *argType, strictMode, userConversions);
 }
 
 
-static ArgRank classifyArg(const ParamType& param,
-                           const ptr<type::Type>& argType,
-                           bool strictMode,
-                           bool argIsAbsorbedByVariadic)
+static ArgMatch matchArg(const ParamType& param, const OverloadResolver::Candidate& candidate,
+                         const OverloadResolver::ArgInfo& arg, bool strictMode)
 {
-    if (argIsAbsorbedByVariadic)
-        return ArgRank::VariadicAbsorb;
-
     // Param has no declared type → wildcard.
-    if (!param.type.has_value())
-        return ArgRank::Untyped;
+    if (!param.type.has_value() || !param.type.value())
+        return ArgMatch{ ArgRank::Untyped };
 
-    auto& paramType = param.type.value();
-    if (!paramType)
-        return ArgRank::Untyped;
+    if (arg.value.has_value()) {
+        ObjFunction* function = isClosure(candidate.target)
+                                    ? asFunction(asClosure(candidate.target)->function) : nullptr;
+        return matchValue(*param.type.value(), function, arg.value.value(), strictMode,
+                          /*userConversions=*/true);
+    }
 
     // Unknown arg type at compile time → optimistically rank as exact match.
-    // The caller (resolve) is responsible for tracking unknowns and turning
-    // a tentative ResolvedUnique into NeedsRuntime when an unknown could
-    // have flipped the decision.
-    if (!argType)
-        return ArgRank::Exact;
+    // resolve() tracks unknowns, and turns a tentative ResolvedUnique into
+    // NeedsRuntime when an unknown could have flipped the decision.
+    if (!arg.type)
+        return ArgMatch{ ArgRank::Exact };
 
-    BuiltinType pb = paramType->builtin;
-    BuiltinType ab = argType->builtin;
-
-    // Object/actor exact + subtype handling.
-    if ((pb == BuiltinType::Object || pb == BuiltinType::Actor) &&
-        paramType->obj.has_value() &&
-        (ab == BuiltinType::Object || ab == BuiltinType::Actor) &&
-        argType->obj.has_value())
-    {
-        auto& argObj = argType->obj.value();
-        auto& paramObj = paramType->obj.value();
-
-        if (argObj.name == paramObj.name)
-            return ArgRank::Exact;
-
-        if (objectTypeChainContains(argObj, paramObj.name))
-            return ArgRank::Subtype;
-
-        // Object→non-matching-Object: feasible only if the source has an
-        // `implicit operator->{dstName}()` or the target has an
-        // `implicit init(srcType)` — checked statically using the
-        // method modifiers now carried on compile-time MethodInfo.
-        // userDefinedImplicitConvFeasible stays permissive when type info
-        // is incomplete; VM::tryConvertValue is the runtime gatekeeper.
-        if (userDefinedImplicitConvFeasible(argType, paramType))
-            return ArgRank::UserDefinedImplicitConv;
-        return ArgRank::Incompatible;
-    }
-
-    // Builtin exact match.
-    if (pb == ab)
-        return ArgRank::Exact;
-
-    // Two-tier builtin implicit conversion: strict-widening vs non-strict-only.
-    bool strictOk = type::convertibleTo(ab, pb, /*strict=*/true);
-    if (strictOk)
-        return ArgRank::StrictImplicitConv;
-    bool nonStrictOk = type::convertibleTo(ab, pb, /*strict=*/false);
-    if (nonStrictOk && !strictMode)
-        return ArgRank::NonStrictImplicitConv;
-
-    // Builtin source → object/actor target: feasible only if the target
-    // has an `implicit init(srcBuiltin)` overload. Permissive when type
-    // info on either side is incomplete.
-    if (pb == BuiltinType::Object || pb == BuiltinType::Actor) {
-        if (userDefinedImplicitConvFeasible(argType, paramType))
-            return ArgRank::UserDefinedImplicitConv;
-    }
-
-    return ArgRank::Incompatible;
+    return matchType(*param.type.value(), *arg.type, strictMode, /*userConversions=*/true);
 }
 
 
@@ -293,25 +485,27 @@ OverloadResolver::scoreOne(const Candidate&            cand,
     // Per-arg ranking.
     for (int i = 0; i < argCount; ++i) {
         bool absorbed = hasVariadic && i >= variadicAt;
-        ArgRank rank;
+        ArgMatch match;
 
         if (absorbed) {
             // The variadic param's element type, if any, can apply per-element.
             // For now treat absorption as a sticky variadic match without
             // discriminating element types. (Refine later if needed.)
-            rank = ArgRank::VariadicAbsorb;
+            match.rank = ArgRank::VariadicAbsorb;
         } else if (static_cast<size_t>(i) >= params.size() || !params[i].has_value()) {
             // Position with no param slot (shouldn't happen given arity check).
-            rank = ArgRank::Incompatible;
+            match.rank = ArgRank::Incompatible;
         } else {
-            rank = classifyArg(params[i].value(), args[i].type, strictMode, false);
+            match = matchArg(params[i].value(), cand, args[i], strictMode);
         }
 
-        if (rank == ArgRank::Incompatible) {
+        if (match.rank == ArgRank::Incompatible) {
             s.feasible = false;
             return s;
         }
-        s.totalRank += static_cast<uint32_t>(rank);
+        s.totalRank += static_cast<uint32_t>(match.rank);
+        s.subtypeDistance += match.distance;
+        s.uncertain = s.uncertain || match.uncertain;
     }
 
     // Count params satisfied by their default value (params past argCount
@@ -334,6 +528,8 @@ bool OverloadResolver::isBetter(const Score& a, const Score& b)
         return a.feasible && !b.feasible;
     if (a.totalRank != b.totalRank)
         return a.totalRank < b.totalRank;
+    if (a.subtypeDistance != b.subtypeDistance)
+        return a.subtypeDistance < b.subtypeDistance;
     if (a.defaultsActivated != b.defaultsActivated)
         return a.defaultsActivated < b.defaultsActivated;
     return false;  // tied
@@ -356,7 +552,7 @@ OverloadResolver::resolve(const std::vector<Candidate>& candidates,
     bool anyUnknownArg = false;
     if (staticDispatchAttempt) {
         for (auto& a : args) {
-            if (!a.type) { anyUnknownArg = true; break; }
+            if (!a.type && !a.value.has_value()) { anyUnknownArg = true; break; }
         }
     }
 
@@ -387,6 +583,21 @@ OverloadResolver::resolve(const std::vector<Candidate>& candidates,
             tied.push_back(static_cast<uint16_t>(i));  // not strictly worse → tied
     }
 
+    // An uncertain score is the best the candidate could do.  So a certain one
+    // that beats every other is the choice, whatever the uncertain turn out to
+    // be, and otherwise the choice waits for the actual types.
+    bool uncertainTie = false;
+    for (auto idx : tied)
+        uncertainTie = uncertainTie || scores[idx].uncertain;
+    size_t feasibleCount = std::count_if(scores.begin(), scores.end(),
+                                         [](const Score& s) { return s.feasible; });
+    if (staticDispatchAttempt && uncertainTie && feasibleCount > 1) {
+        r.kind = ResolveResult::NeedsRuntime;
+        r.chosenIndex = static_cast<uint16_t>(bestIdx);
+        r.tiedIndices = std::move(tied);
+        return r;
+    }
+
     if (tied.size() > 1) {
         // Multiple equally-good candidates.
         if (staticDispatchAttempt && anyUnknownArg) {
@@ -405,8 +616,6 @@ OverloadResolver::resolve(const std::vector<Candidate>& candidates,
         // Check: is there any other feasible candidate that an unknown arg
         // could plausibly promote to a tie? For now, if any other feasible
         // candidate exists, defer.
-        size_t feasibleCount = 0;
-        for (auto& s : scores) if (s.feasible) ++feasibleCount;
         if (feasibleCount > 1) {
             r.kind = ResolveResult::NeedsRuntime;
             r.chosenIndex = static_cast<uint16_t>(bestIdx);
@@ -459,12 +668,8 @@ std::string OverloadResolver::noMatchDiagnostic(
 
 ptr<type::Type> valueRuntimeType(const Value& v)
 {
-    // Map a runtime Value to a minimal type::Type suitable for ranking. For
-    // primitives we set the BuiltinType. For object/actor instances we also
-    // populate ObjectType with the type's name so exact-match comparisons
-    // against parameter types work. For subtype matching across object
-    // inheritance, the resolver will need VM access; this helper only
-    // captures local information.
+    // Minimal: an object, actor or enum value gives only its type's name.
+    // matchValue() looks at the actual type for the rest.
     if (v.isNil()) {
         auto t = make_ptr<type::Type>();
         t->builtin = type::BuiltinType::Nil;
@@ -474,6 +679,13 @@ ptr<type::Type> valueRuntimeType(const Value& v)
     if (v.isByte())  { auto t = make_ptr<type::Type>(); t->builtin = type::BuiltinType::Byte;  return t; }
     if (v.isInt())   { auto t = make_ptr<type::Type>(); t->builtin = type::BuiltinType::Int;   return t; }
     if (v.isReal())  { auto t = make_ptr<type::Type>(); t->builtin = type::BuiltinType::Real;  return t; }
+    if (v.isEnum()) {
+        auto t = make_ptr<type::Type>(type::BuiltinType::Enum);
+        t->enumer = type::Type::EnumType{};
+        if (auto* enumType = declaredTypeOf(v))
+            t->enumer->name = enumType->name;
+        return t;
+    }
 
     if (!v.isObj())
         return nullptr;

@@ -1,0 +1,56 @@
+// The type that decides an overload is that of the variable the name means at
+// the call, not of another variable of the same name in an outer or inner
+// scope, nor of a variable since changed by another function.
+
+func f(x :int):
+    return 'f(int)'
+
+func f(x :string):
+    return 'f(string)'
+
+var v = 5
+var items = ['s']
+
+func of_param(v):
+    return f(v)
+
+func of_unknown():
+    var v = items[0]
+    return f(v)
+
+print(of_param('s'))
+print(of_unknown())
+
+if true:
+    var v = 's'
+    print(f(v))
+print(f(v))
+
+for v in items:
+    print(f(v))
+print(f(v))
+
+func of_module_var():
+    return f(v)
+
+print(of_module_var())
+proc change():
+    v = 's'
+change()
+print(of_module_var())
+print(f(v))
+
+// deduced from a variable that changes
+var a = 1
+var b = a
+for i in [1, 2]:
+    b = a
+    print(f(b))
+    a = 's'
+
+type Holder object:
+    var v :string = 's'
+    func held():
+        return f(v)
+
+print(Holder().held())

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cassert>
+#include <set>
 
 #include <core/AST.h>
 #include <core/types.h>
@@ -9,11 +10,15 @@ namespace roxal {
 
 
 struct VarInfo {
-    ptr<type::Type> type;
-    bool explicitType { false };
+    ptr<type::Type> type;           // null when not known
+    bool explicitType { false };    // declared, so the variable keeps this type
+    bool isConst { false };
 };
 
 struct ScopeInfo {
+    enum class Kind { Module, TypeBody, Function, Block };
+
+    Kind kind { Kind::Block };
     bool strict { false };
     std::map<ustring, VarInfo> symbols;
 };
@@ -93,11 +98,27 @@ private:
 
     bool inActorScope() const { return !typeKindStack.empty() && typeKindStack.back() == ast::TypeDecl::Kind::Actor; }
 
-    void pushScope(bool strict);
+    void pushScope(ScopeInfo::Kind kind, bool strict);
     void popScope();
     bool currentStrict() const;
-    void declareVar(const ustring& name, ptr<type::Type> type, bool explicitType);
+    // A null type declares a name whose type isn't known, which still hides an
+    // outer variable of that name.
+    void declareVar(const ustring& name, ptr<type::Type> type, bool explicitType, bool isConst = false);
     std::optional<VarInfo> lookupVar(const ustring& name) const;
+
+    // The type named in source, as declared; null when it isn't known here (it
+    // is declared further down, or in another module).
+    ptr<type::Type> declaredType(const ast::TypeName& name) const;
+    // A reference to the type named in source.
+    ptr<type::Type> typeReference(const ast::TypeName& name) const;
+
+    // Note that the variables assigned by an assignment to `lhs` may from now
+    // on hold values of another type.
+    void noteAssigned(const ptr<ast::Expression>& lhs);
+    std::any deduceBinaryOp(const ptr<ast::BinaryOp>& ast);
+
+    // Undeclared variables assigned before their declaration was seen.
+    std::set<ustring> assignedEarly;
 };
 
 

@@ -4034,46 +4034,14 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
         // resolver, then re-dispatch with the chosen closure in place of the
         // OverloadSet on the stack.
         auto* set = asOverloadSet(callee);
-
-        std::vector<OverloadResolver::Candidate> cands;
-        cands.reserve(set->closures.size());
-        for (const auto& c : set->closures) {
-            OverloadResolver::Candidate cand;
-            if (c.isObj() && isClosure(c)) {
-                auto* fn = asFunction(asClosure(c)->function);
-                if (fn->funcType.has_value())
-                    cand.funcType = fn->funcType.value();
-            }
-            cand.target = c;
-            cand.isMethod = false;
-            cands.push_back(cand);
-        }
-
-        std::vector<OverloadResolver::ArgInfo> argInfos;
-        argInfos.reserve(callSpec.argCount);
-        for (int i = callSpec.argCount - 1; i >= 0; --i) {
-            OverloadResolver::ArgInfo info;
-            info.type = valueRuntimeType(peek(i));
-            argInfos.push_back(info);
-        }
-
-        OverloadResolver resolver(this);
-        auto rr = resolver.resolve(cands, argInfos,
-                                   /*staticDispatchAttempt=*/false,
-                                   /*strictMode=*/true);
-
-        if (rr.kind == OverloadResolver::ResolveResult::ResolvedUnique) {
-            // Replace the OverloadSet on the stack with the chosen closure
-            // and re-dispatch.
-            peek(callSpec.argCount) = cands[rr.chosenIndex].target;
-            return callValue(cands[rr.chosenIndex].target, callSpec);
-        }
-        if (rr.kind == OverloadResolver::ResolveResult::Ambiguous) {
-            runtimeError(resolver.ambiguityDiagnostic(set->name, cands, rr.tiedIndices, argInfos));
+        auto choice = chooseOverload(set->name, set->closures, callSpec);
+        if (choice.kind != OverloadChoice::Chosen)
             return false;
-        }
-        runtimeError(resolver.noMatchDiagnostic(set->name, cands, argInfos));
-        return false;
+        // Replace the OverloadSet on the stack with the chosen closure
+        // and re-dispatch.
+        Value chosen = set->closures[choice.index];
+        peek(callSpec.argCount) = chosen;
+        return callValue(chosen, callSpec);
     }
 
     if (callee.isObj()) {
@@ -4088,36 +4056,10 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
                 Value chosenMethodVal = boundMethod->method;
                 if (isOverloadSet(chosenMethodVal)) {
                     auto* set = asOverloadSet(chosenMethodVal);
-                    std::vector<OverloadResolver::Candidate> cands;
-                    cands.reserve(set->closures.size());
-                    for (const auto& c : set->closures) {
-                        OverloadResolver::Candidate cand;
-                        if (isClosure(c)) {
-                            auto* fn = asFunction(asClosure(c)->function);
-                            if (fn->funcType.has_value()) cand.funcType = fn->funcType.value();
-                        }
-                        cand.target = c;
-                        cand.isMethod = true;
-                        cands.push_back(cand);
-                    }
-                    std::vector<OverloadResolver::ArgInfo> argInfos;
-                    argInfos.reserve(callSpec.argCount);
-                    for (int i = callSpec.argCount - 1; i >= 0; --i) {
-                        OverloadResolver::ArgInfo info;
-                        info.type = valueRuntimeType(peek(i));
-                        argInfos.push_back(info);
-                    }
-                    OverloadResolver resolver(this);
-                    auto rr = resolver.resolve(cands, argInfos, /*staticDispatchAttempt=*/false, true);
-                    if (rr.kind == OverloadResolver::ResolveResult::ResolvedUnique) {
-                        chosenMethodVal = cands[rr.chosenIndex].target;
-                    } else if (rr.kind == OverloadResolver::ResolveResult::Ambiguous) {
-                        runtimeError(resolver.ambiguityDiagnostic(set->name, cands, rr.tiedIndices, argInfos));
+                    auto choice = chooseOverload(set->name, set->closures, callSpec);
+                    if (choice.kind != OverloadChoice::Chosen)
                         return false;
-                    } else {
-                        runtimeError(resolver.noMatchDiagnostic(set->name, cands, argInfos));
-                        return false;
-                    }
+                    chosenMethodVal = Value(set->closures[choice.index]);
                 }
 
                 if (!isActorInstance(boundMethod->receiver)) {
@@ -4322,34 +4264,16 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
                         if (initSet->overloads.size() == 1) {
                             initMethod = &initSet->overloads[0];
                         } else {
-                            std::vector<OverloadResolver::Candidate> cands;
-                            cands.reserve(initSet->overloads.size());
-                            for (const auto& m : initSet->overloads) {
-                                OverloadResolver::Candidate c;
-                                if (isClosure(m.closure)) {
-                                    auto* fn = asFunction(asClosure(m.closure)->function);
-                                    if (fn->funcType.has_value()) c.funcType = fn->funcType.value();
-                                }
-                                c.target = m.closure;
-                                c.isMethod = true;
-                                cands.push_back(c);
-                            }
-                            std::vector<OverloadResolver::ArgInfo> argInfos;
-                            argInfos.reserve(callSpec.argCount);
-                            for (int i = callSpec.argCount - 1; i >= 0; --i) {
-                                OverloadResolver::ArgInfo info;
-                                info.type = valueRuntimeType(peek(i));
-                                argInfos.push_back(info);
-                            }
-                            OverloadResolver resolver(this);
-                            auto rr = resolver.resolve(cands, argInfos, /*staticDispatchAttempt=*/false, true);
-                            if (rr.kind == OverloadResolver::ResolveResult::ResolvedUnique) {
-                                initMethod = &initSet->overloads[rr.chosenIndex];
-                            } else if (rr.kind == OverloadResolver::ResolveResult::Ambiguous) {
-                                runtimeError(resolver.ambiguityDiagnostic(toUnicodeString("init"),
-                                                                          cands, rr.tiedIndices, argInfos));
+                            std::vector<Value> closures;
+                            closures.reserve(initSet->overloads.size());
+                            for (const auto& m : initSet->overloads)
+                                closures.push_back(m.closure);
+                            auto choice = chooseOverload(toUnicodeString("init"), closures, callSpec,
+                                                         /*noMatchIsError=*/false);
+                            if (choice.kind == OverloadChoice::Error)
                                 return false;
-                            }
+                            if (choice.kind == OverloadChoice::Chosen)
+                                initMethod = &initSet->overloads[choice.index];
                             // NoMatch: fall through with initMethod==nullptr,
                             // letting the conversion-operator fallback below handle the case.
                         }
@@ -5273,39 +5197,14 @@ bool VM::invokeFromType(ObjObjectType* type, ObjString* name, const CallSpec& ca
     if (setPtr->overloads.size() == 1) {
         methodPtr = &setPtr->overloads[0];
     } else {
-        std::vector<OverloadResolver::Candidate> cands;
-        cands.reserve(setPtr->overloads.size());
-        for (const auto& m : setPtr->overloads) {
-            OverloadResolver::Candidate c;
-            if (isClosure(m.closure)) {
-                auto* fn = asFunction(asClosure(m.closure)->function);
-                if (fn->funcType.has_value())
-                    c.funcType = fn->funcType.value();
-            }
-            c.target = m.closure;
-            c.isMethod = true;
-            cands.push_back(c);
-        }
-        std::vector<OverloadResolver::ArgInfo> argInfos;
-        argInfos.reserve(callSpec.argCount);
-        for (int i = callSpec.argCount - 1; i >= 0; --i) {
-            OverloadResolver::ArgInfo info;
-            info.type = valueRuntimeType(peek(i));
-            argInfos.push_back(info);
-        }
-        OverloadResolver resolver(this);
-        auto rr = resolver.resolve(cands, argInfos,
-                                   /*staticDispatchAttempt=*/false,
-                                   /*strictMode=*/true);
-        if (rr.kind == OverloadResolver::ResolveResult::ResolvedUnique) {
-            methodPtr = &setPtr->overloads[rr.chosenIndex];
-        } else if (rr.kind == OverloadResolver::ResolveResult::Ambiguous) {
-            runtimeError(resolver.ambiguityDiagnostic(name->s, cands, rr.tiedIndices, argInfos));
+        std::vector<Value> closures;
+        closures.reserve(setPtr->overloads.size());
+        for (const auto& m : setPtr->overloads)
+            closures.push_back(m.closure);
+        auto choice = chooseOverload(name->s, closures, callSpec);
+        if (choice.kind != OverloadChoice::Chosen)
             return false;
-        } else {
-            runtimeError(resolver.noMatchDiagnostic(name->s, cands, argInfos));
-            return false;
-        }
+        methodPtr = &setPtr->overloads[choice.index];
     }
     const auto& methodInfo = *methodPtr;
     if (!isAccessAllowed(methodInfo.ownerType, methodInfo.access)) {
@@ -5656,6 +5555,49 @@ bool VM::tryDispatchUnaryOperator(int32_t hash)
 }
 
 
+VM::OverloadChoice VM::chooseOverload(const ustring& name, const std::vector<Value>& closures,
+                                      const CallSpec& callSpec, bool noMatchIsError)
+{
+    std::vector<OverloadResolver::Candidate> candidates;
+    candidates.reserve(closures.size());
+    for (const auto& closure : closures) {
+        OverloadResolver::Candidate candidate;
+        if (isClosure(closure)) {
+            auto* function = asFunction(asClosure(closure)->function);
+            if (function->funcType.has_value())
+                candidate.funcType = function->funcType.value();
+        }
+        candidate.target = closure;
+        candidates.push_back(candidate);
+    }
+
+    std::vector<OverloadResolver::ArgInfo> args;
+    args.reserve(callSpec.argCount);
+    for (int i = callSpec.argCount - 1; i >= 0; --i) {
+        OverloadResolver::ArgInfo arg;
+        arg.value = peek(i);
+        args.push_back(arg);
+    }
+
+    // The calling code's strictness decides which conversions an argument may
+    // take, as when the choice is made at compile time.
+    bool strict = thread->frames.empty() || thread->frames.back().strict;
+
+    OverloadResolver resolver;
+    auto result = resolver.resolve(candidates, args, /*staticDispatchAttempt=*/false, strict);
+    if (result.kind == OverloadResolver::ResolveResult::ResolvedUnique)
+        return { OverloadChoice::Chosen, result.chosenIndex };
+    if (result.kind == OverloadResolver::ResolveResult::Ambiguous) {
+        runtimeError(resolver.ambiguityDiagnostic(name, candidates, result.tiedIndices, args));
+        return { OverloadChoice::Error, 0 };
+    }
+    if (!noMatchIsError)
+        return { OverloadChoice::NoMatch, 0 };
+    runtimeError(resolver.noMatchDiagnostic(name, candidates, args));
+    return { OverloadChoice::Error, 0 };
+}
+
+
 bool VM::invokeOverloadAt(ObjString* name, uint16_t overloadIndex, const CallSpec& callSpec)
 {
     Value receiver { peek(callSpec.argCount) };
@@ -5738,39 +5680,14 @@ bool VM::invoke(ObjString* name, const CallSpec& callSpec)
             if (set.overloads.size() == 1) {
                 methodInfo = &set.overloads[0];
             } else {
-                std::vector<OverloadResolver::Candidate> cands;
-                cands.reserve(set.overloads.size());
-                for (const auto& m : set.overloads) {
-                    OverloadResolver::Candidate c;
-                    if (isClosure(m.closure)) {
-                        auto* fn = asFunction(asClosure(m.closure)->function);
-                        if (fn->funcType.has_value())
-                            c.funcType = fn->funcType.value();
-                    }
-                    c.target = m.closure;
-                    c.isMethod = true;
-                    cands.push_back(c);
-                }
-                std::vector<OverloadResolver::ArgInfo> argInfos;
-                argInfos.reserve(callSpec.argCount);
-                for (int i = callSpec.argCount - 1; i >= 0; --i) {
-                    OverloadResolver::ArgInfo info;
-                    info.type = valueRuntimeType(peek(i));
-                    argInfos.push_back(info);
-                }
-                OverloadResolver resolver(this);
-                auto rr = resolver.resolve(cands, argInfos,
-                                           /*staticDispatchAttempt=*/false,
-                                           /*strictMode=*/true);
-                if (rr.kind == OverloadResolver::ResolveResult::ResolvedUnique) {
-                    methodInfo = &set.overloads[rr.chosenIndex];
-                } else if (rr.kind == OverloadResolver::ResolveResult::Ambiguous) {
-                    runtimeError(resolver.ambiguityDiagnostic(name->s, cands, rr.tiedIndices, argInfos));
+                std::vector<Value> closures;
+                closures.reserve(set.overloads.size());
+                for (const auto& m : set.overloads)
+                    closures.push_back(m.closure);
+                auto choice = chooseOverload(name->s, closures, callSpec);
+                if (choice.kind != OverloadChoice::Chosen)
                     return false;
-                } else {
-                    runtimeError(resolver.noMatchDiagnostic(name->s, cands, argInfos));
-                    return false;
-                }
+                methodInfo = &set.overloads[choice.index];
             }
             if (!isAccessAllowed(methodInfo->ownerType, methodInfo->access)) {
                 runtimeError("Cannot access private member '%s'", toUTF8StdString(name->s).c_str());

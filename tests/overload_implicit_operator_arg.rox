@@ -1,0 +1,38 @@
+// An argument with an `implicit` conversion operator to the parameter's type
+// picks that overload over one it can't be converted to, also when the
+// operator is inherited.  At compile time, and at run time through an untyped
+// wrapper.
+
+type Target object:
+    var w :int = 0
+    proc init(w :int):
+        this.w = w
+
+type Source object:
+    var v :int = 7
+    implicit func operator Target():
+        return Target(v)
+
+type SubSource object extends Source:
+    var extra :int = 0
+
+func f(x :Target):
+    return "f(Target) {x.w}"
+
+func f(x :int):
+    return 'f(int)'
+
+func via(x):
+    return f(x)
+
+var s = Source()
+var t = SubSource()
+
+print('compile time')
+print(f(s))
+print(f(t))
+
+print('run time')
+print(via(s))
+print(via(t))
+print(via(3))

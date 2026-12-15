@@ -1,0 +1,23 @@
+// An enum value picks the overload taking its enum type, and an int the one
+// taking an int.  At compile time, and at run time through an untyped wrapper.
+
+type Color enum:
+    Red
+    Green
+
+func f(x :Color):
+    return 'f(Color)'
+
+func f(x :int):
+    return 'f(int)'
+
+func via(x):
+    return f(x)
+
+print('compile time')
+print(f(Color.Green))
+print(f(3))
+
+print('run time')
+print(via(Color.Green))
+print(via(3))

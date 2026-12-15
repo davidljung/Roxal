@@ -1,0 +1,30 @@
+// A variable declared without a type can come to hold a value of another
+// type than its initial one, and the overload must suit the value it holds.
+
+type Animal object:
+    var name :string = ''
+
+type Plant object:
+    var name :string = ''
+
+func f(x :int):
+    return 'f(int)'
+
+func f(x :string):
+    return 'f(string)'
+
+func g(x :Animal):
+    return 'g(Animal)'
+
+func g(x :Plant):
+    return 'g(Plant)'
+
+var v = 5
+print(f(v))
+v = '7'
+print(f(v))
+
+var w = Animal()
+print(g(w))
+w = Plant()
+print(g(w))

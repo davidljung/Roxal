@@ -19,9 +19,37 @@ static std::string linePos(ptr<ast::AST> node)
            std::to_string(node->interval.first.pos);
 }
 
-void TypeDeducer::pushScope(bool strict)
+// `type`, deduced from expressions of the types `from`: no more reliable than
+// they are.
+static ptr<Type> deducedFrom(ptr<Type> type, std::initializer_list<ptr<Type>> from)
+{
+    ptr<type::Deduction> deduction;
+    for (const auto& f : from) {
+        if (!f || !f->deduction)
+            continue;
+        if (!deduction)
+            deduction = make_ptr<type::Deduction>();
+        deduction->basis.push_back(f->deduction);
+    }
+    if (deduction)
+        type->deduction = deduction;
+    return type;
+}
+
+// The type of a variable or property declared as the named type `declared`.
+static ptr<Type> typeOfDeclared(const ptr<Type>& declared)
+{
+    ptr<Type> type = make_ptr<Type>(*declared);
+    type->deduction = make_ptr<type::Deduction>();
+    type->deduction->mayBeSubtype = true;
+    return type;
+}
+
+
+void TypeDeducer::pushScope(ScopeInfo::Kind kind, bool strict)
 {
     scopes.push_back(ScopeInfo{});
+    scopes.back().kind = kind;
     scopes.back().strict = strict;
 }
 
@@ -38,11 +66,13 @@ bool TypeDeducer::currentStrict() const
     return scopes.back().strict;
 }
 
-void TypeDeducer::declareVar(const ustring& name, ptr<Type> type, bool explicitType)
+void TypeDeducer::declareVar(const ustring& name, ptr<Type> type, bool explicitType, bool isConst)
 {
     if (scopes.empty())
         return;
-    scopes.back().symbols[name] = VarInfo{type, explicitType};
+    if (type && !explicitType && !isConst && type->deduction && assignedEarly.contains(name))
+        type->deduction->reassigned = true;
+    scopes.back().symbols[name] = VarInfo{type, explicitType, isConst};
 }
 
 std::optional<VarInfo> TypeDeducer::lookupVar(const ustring& name) const
@@ -53,6 +83,48 @@ std::optional<VarInfo> TypeDeducer::lookupVar(const ustring& name) const
             return vit->second;
     }
     return std::nullopt;
+}
+
+ptr<Type> TypeDeducer::declaredType(const TypeName& name) const
+{
+    // A qualified name is of another module's type or a nested one, and must
+    // not find a type of this module that has the same last name.
+    if (name.size() != 1)
+        return nullptr;
+    auto info = lookupVar(name.back());
+    if (!info.has_value() || !info->type)
+        return nullptr;
+    const auto& type = info->type;
+    bool isDeclaration = (type->obj.has_value() && type->obj->complete) || type->enumer.has_value();
+    return isDeclaration ? type : nullptr;
+}
+
+ptr<Type> TypeDeducer::typeReference(const TypeName& name) const
+{
+    // Object stands for any named type, including an enum: which it is may not
+    // be known until run time.
+    ptr<Type> type = make_ptr<Type>(BuiltinType::Object);
+    type->obj = Type::ObjectType{};
+    type->obj->name = joinTypeName(name);
+    type->declaration = declaredType(name);
+    return type;
+}
+
+void TypeDeducer::noteAssigned(const ptr<ast::Expression>& lhs)
+{
+    if (auto list = dynamic_ptr_cast<ast::List>(lhs)) {   // [a, b] = ...
+        for (const auto& element : list->elements)
+            noteAssigned(element);
+        return;
+    }
+    auto variable = dynamic_ptr_cast<ast::Variable>(lhs);
+    if (!variable)
+        return;
+    auto info = lookupVar(variable->name);
+    if (!info.has_value())
+        assignedEarly.insert(variable->name);
+    else if (!info->explicitType && info->type && info->type->deduction)
+        info->type->deduction->reassigned = true;
 }
 
 
@@ -77,13 +149,14 @@ std::any TypeDeducer::visit(ptr<ast::File> ast)
     // In REPL mode, maintain persistent scope across lines
     if (replMode) {
         if (!replScopeInitialized) {
-            pushScope(strictContext);
+            pushScope(ScopeInfo::Kind::Module, strictContext);
             replScopeInitialized = true;
         }
+        scopes.resize(1);   // an earlier line that failed may have left more
         ast->acceptChildren(*this, results);
         // Don't pop scope in REPL mode - it persists across lines
     } else {
-        pushScope(strictContext); // module scope strictness can be overridden
+        pushScope(ScopeInfo::Kind::Module, strictContext); // module scope strictness can be overridden
         ast->acceptChildren(*this, results);
         popScope();
     }
@@ -119,7 +192,9 @@ std::any TypeDeducer::visit(ptr<ast::TypeDecl> ast)
 {
     ast::Anys results {};
     typeKindStack.push_back(ast->kind);
+    pushScope(ScopeInfo::Kind::TypeBody, currentStrict());
     ast->acceptChildren(*this, results);
+    popScope();
     typeKindStack.pop_back();
 
     // if (ast->type.has_value())
@@ -213,13 +288,12 @@ std::any TypeDeducer::visit(ptr<ast::TypeDecl> ast)
         ptr<type::Type> objType = make_ptr<type::Type>(typeKind);
         objType->obj = type::Type::ObjectType{};
         objType->obj->name = ast->name;
+        objType->obj->complete = true;
 
-        // Handle extends
-        if (ast->extends.has_value()) {
-            // For now, create a placeholder - full type resolution would require lookups
-            ptr<type::Type> extendsType = make_ptr<type::Type>(BuiltinType::Object);
-            objType->obj->extends = extendsType;
-        }
+        if (ast->extends.has_value())
+            objType->obj->extends = typeReference(ast->extends.value());
+        for (const auto& interfaceName : ast->implements)
+            objType->obj->implements.push_back(typeReference(interfaceName));
 
         // Register properties
         for (const auto& prop : ast->properties) {
@@ -235,12 +309,8 @@ std::any TypeDeducer::visit(ptr<ast::TypeDecl> ast)
                 if (std::holds_alternative<BuiltinType>(prop->varType.value())) {
                     propType.type = make_ptr<type::Type>(std::get<BuiltinType>(prop->varType.value()));
                 } else {
-                    const auto& tn = std::get<ast::TypeName>(prop->varType.value());
-                    if (!tn.empty()) {
-                        auto info = lookupVar(tn.back());
-                        if (info.has_value() && info->type)
-                            propType.type = info->type;
-                    }
+                    if (auto declared = declaredType(std::get<ast::TypeName>(prop->varType.value())))
+                        propType.type = typeOfDeclared(declared);
                 }
             }
             propType.hasDefault = prop->initializer.has_value();
@@ -306,11 +376,7 @@ std::any TypeDeducer::visit(ptr<ast::TypeDecl> ast)
                             if (std::holds_alternative<ast::BuiltinType>(*declaredType)) {
                                 paramT->builtin = std::get<ast::BuiltinType>(*declaredType);
                             } else {
-                                paramT->builtin = type::BuiltinType::Object;
-                                type::Type::ObjectType ot;
-                                const auto& tn = std::get<ast::TypeName>(*declaredType);
-                                if (!tn.empty()) ot.name = tn.back();
-                                paramT->obj = ot;
+                                paramT = typeReference(std::get<ast::TypeName>(*declaredType));
                             }
                             pt.type = paramT;
                         }
@@ -368,14 +434,7 @@ std::any TypeDeducer::visit(ptr<ast::TypeDecl> ast)
                             if (std::holds_alternative<ast::BuiltinType>(p->type.value())) {
                                 paramT->builtin = std::get<ast::BuiltinType>(p->type.value());
                             } else {
-                                // TypeName — leave builtin unset; resolver treats
-                                // a typed param without builtin info as Object/Actor
-                                // by name when needed.
-                                paramT->builtin = type::BuiltinType::Object;
-                                type::Type::ObjectType ot;
-                                const auto& tn = std::get<ast::TypeName>(p->type.value());
-                                if (!tn.empty()) ot.name = tn.back();
-                                paramT->obj = ot;
+                                paramT = typeReference(std::get<ast::TypeName>(p->type.value()));
                             }
                             pt.type = paramT;
                         }
@@ -414,6 +473,9 @@ std::any TypeDeducer::visit(ptr<ast::FuncDecl> ast)
 
     // for completeness/convenience, set function type here too
     ast->type = ast->func->type;
+    // overloads make which function a name means a matter for each call
+    if (ast->func->name.has_value())
+        declareVar(ast->func->name.value(), nullptr, true);
     return results;
 }
 
@@ -443,10 +505,8 @@ std::any TypeDeducer::visit(ptr<ast::VarDecl> ast)
                            make_ptr<type::Type>(std::get<BuiltinType>(target.varType.value())),
                            true);
             else {
-                auto typeInfo = lookupVar(joinTypeName(std::get<TypeName>(target.varType.value())));
-                if (typeInfo.has_value() && typeInfo->type != nullptr
-                    && typeInfo->type->builtin != BuiltinType::Type)
-                    declareVar(target.name, typeInfo->type, true);
+                auto declared = declaredType(std::get<TypeName>(target.varType.value()));
+                declareVar(target.name, declared ? typeOfDeclared(declared) : nullptr, true);
             }
         }
         return results;
@@ -462,13 +522,20 @@ std::any TypeDeducer::visit(ptr<ast::VarDecl> ast)
                 // Only use as compile-time type if it's not a runtime type variable
                 // (runtime type variables have type BuiltinType::Type)
                 if (typeInfo->type->builtin != BuiltinType::Type) {
-                    ast->type = typeInfo->type;
+                    ast->type = typeOfDeclared(typeInfo->type);
                 }
             }
             // If not found or is a runtime type variable, type remains unset
         }
     } else if (ast->initializer.has_value() && ast->initializer.value()->type.has_value()) {
-        ast->type = ast->initializer.value()->type.value();
+        // The type of its initial value: the variable gets its own copy, to note
+        // an assignment that may change the type.
+        auto initialType = ast->initializer.value()->type.value();
+        ast->type = make_ptr<type::Type>(*initialType);
+        ptr<type::Deduction> deduction = make_ptr<type::Deduction>();
+        if (initialType->deduction)
+            deduction->basis.push_back(initialType->deduction);
+        ast->type.value()->deduction = deduction;
     }
 
     // if variable has explicit type and initializer type known, check
@@ -481,8 +548,8 @@ std::any TypeDeducer::visit(ptr<ast::VarDecl> ast)
         }
     }
 
-    if (ast->type.has_value())
-        declareVar(ast->name, ast->type.value(), ast->varType.has_value());
+    declareVar(ast->name, ast->type.has_value() ? ast->type.value() : nullptr,
+               ast->varType.has_value(), ast->isConst);
 
     return results;
 }
@@ -507,7 +574,9 @@ std::any TypeDeducer::visit(ptr<ast::PropertyAccessor> ast)
 std::any TypeDeducer::visit(ptr<ast::Suite> ast)
 {
     ast::Anys results {};
+    pushScope(ScopeInfo::Kind::Block, currentStrict());
     ast->acceptChildren(*this, results);
+    popScope();
     return results;
 }
 
@@ -579,14 +648,24 @@ std::any TypeDeducer::visit(ptr<ast::WhileStatement> ast)
 std::any TypeDeducer::visit(ptr<ast::ForStatement> ast)
 {
     ast::Anys results {};
-    ast->acceptChildren(*this, results);
+    // as acceptChildren(), but the loop's variables are its own
+    results.push_back(ast->iterable->accept(*this));
+    pushScope(ScopeInfo::Kind::Block, currentStrict());
+    for (auto& target : ast->targetList)
+        results.push_back(target->accept(*this));
+    results.push_back(ast->body->accept(*this));
+    popScope();
     return results;
 }
 
 std::any TypeDeducer::visit(ptr<ast::WhenStatement> ast)
 {
     ast::Anys results {};
+    pushScope(ScopeInfo::Kind::Block, currentStrict());
+    if (ast->binding.has_value())
+        declareVar(ast->binding.value(), nullptr, false);
     ast->acceptChildren(*this, results);
+    popScope();
     return results;
 }
 
@@ -607,7 +686,19 @@ std::any TypeDeducer::visit(ptr<ast::AdheringIfStatement> ast)
 std::any TypeDeducer::visit(ptr<ast::TryStatement> ast)
 {
     ast::Anys results {};
-    ast->acceptChildren(*this, results);
+    // as acceptChildren(), but each except clause's variable is its own
+    results.push_back(ast->body->accept(*this));
+    for (auto& clause : ast->exceptClauses) {
+        if (clause.type.has_value())
+            results.push_back(clause.type.value()->accept(*this));
+        pushScope(ScopeInfo::Kind::Block, currentStrict());
+        if (clause.name.has_value())
+            declareVar(clause.name.value(), nullptr, false);
+        results.push_back(clause.body->accept(*this));
+        popScope();
+    }
+    if (ast->finallySuite.has_value())
+        results.push_back(ast->finallySuite.value()->accept(*this));
     return results;
 }
 
@@ -694,13 +785,13 @@ std::any TypeDeducer::visit(ptr<ast::Function> ast)
             strictContext = false;
     }
 
-    pushScope(strictContext);
+    pushScope(ScopeInfo::Kind::Function, strictContext);
     // pre-register parameter types so body and defaults can reference them
     for (auto& param : ast->params) {
-        if (param->type.has_value() && std::holds_alternative<BuiltinType>(param->type.value())) {
-            ptr<Type> ptype = make_ptr<Type>(std::get<BuiltinType>(param->type.value()));
-            declareVar(param->name, ptype, /*explicit*/true);
-        }
+        ptr<Type> ptype;
+        if (param->type.has_value() && std::holds_alternative<BuiltinType>(param->type.value()))
+            ptype = make_ptr<Type>(std::get<BuiltinType>(param->type.value()));
+        declareVar(param->name, ptype, /*explicit*/ptype != nullptr);
     }
 
     ast->acceptChildren(*this, results);
@@ -717,8 +808,9 @@ std::any TypeDeducer::visit(ptr<ast::Function> ast)
                 retType = make_ptr<Type>(std::get<BuiltinType>(returnTypes[ri]));
             }
             else if (std::holds_alternative<TypeName>(returnTypes[ri])) {
-                // lookup name - for now create a placeholder
-                // TODO: implement proper name lookup
+                // Nameless: futures and remote calls read a function's return
+                // type at run time, and would act on a name.
+                // TODO: give it the name
                 retType = make_ptr<Type>(BuiltinType::Object);
             }
             // Mark return type as const if explicitly qualified (-> const T).
@@ -745,14 +837,12 @@ std::any TypeDeducer::visit(ptr<ast::Function> ast)
                 type->func.value().params[i] = paramType;
             }
             else if (std::holds_alternative<TypeName>(param->type.value())) {
-                // Named type (user-defined object/actor) — use Object as placeholder
-                // builtin type with the type name stored in obj for runtime resolution.
+                // Named type (user-defined object/actor/enum): Object, with the
+                // type name stored in obj for runtime resolution.
                 Type::FuncType::ParamType paramType {};
                 paramType.name = param->name;
                 paramType.nameHashCode = param->name.hashCode();
-                paramType.type = make_ptr<Type>(BuiltinType::Object);
-                paramType.type.value()->obj = Type::ObjectType{};
-                paramType.type.value()->obj->name = joinTypeName(std::get<TypeName>(param->type.value()));
+                paramType.type = typeReference(std::get<TypeName>(param->type.value()));
                 if (param->isConst || (inActorScope() && !param->isMutable))
                     paramType.type.value()->isConst = true;
                 paramType.hasDefault = param->defaultValue.has_value();
@@ -812,11 +902,24 @@ std::any TypeDeducer::visit(ptr<ast::Assignment> ast)
         }
     }
 
+    noteAssigned(ast->lhs);
+
     return results;
 }
 
 
+// An operator's result type is deduced from its operands' types, so it can be
+// relied on no further than they can.
 std::any TypeDeducer::visit(ptr<ast::BinaryOp> ast)
+{
+    auto results = deduceBinaryOp(ast);
+    if (ast->type.has_value())
+        ast->type = deducedFrom(ast->type.value(), { ast->lhs->type.value(), ast->rhs->type.value() });
+    return results;
+}
+
+
+std::any TypeDeducer::deduceBinaryOp(const ptr<ast::BinaryOp>& ast)
 {
     ast::Anys results {};
     ast->acceptChildren(*this, results);
@@ -939,6 +1042,7 @@ std::any TypeDeducer::visit(ptr<ast::UnaryOp> ast)
 
     if (ast->arg->type.has_value()) {
         auto argType { ast->arg->type.value()->builtin };
+        ptr<Type> fromProperty;
 
         bool isSignalArg = argType == BuiltinType::Signal;
         bool supportsSignal = false;
@@ -988,7 +1092,8 @@ std::any TypeDeducer::visit(ptr<ast::UnaryOp> ast)
                         const auto& objT = ast->arg->type.value()->obj.value();
                         for (const auto& p : objT.properties) {
                             if (p.name == ast->member.value() && p.type.has_value()) {
-                                ast->type = p.type.value();
+                                ast->type = make_ptr<Type>(*p.type.value());
+                                fromProperty = p.type.value();
                                 break;
                             }
                         }
@@ -998,6 +1103,8 @@ std::any TypeDeducer::visit(ptr<ast::UnaryOp> ast)
                     break;
             }
         }
+        if (ast->type.has_value())
+            ast->type = deducedFrom(ast->type.value(), { ast->arg->type.value(), fromProperty });
     }
 
     return results;
@@ -1006,9 +1113,29 @@ std::any TypeDeducer::visit(ptr<ast::UnaryOp> ast)
 
 std::any TypeDeducer::visit(ptr<ast::Variable> ast)
 {
-    auto info = lookupVar(ast->name);
-    if (info.has_value() && info->type != nullptr)
-        ast->type = info->type;
+    bool inFunction = false;   // whether the name is used in a function within the scope declaring it
+    for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+        auto found = scope->symbols.find(ast->name);
+        if (found == scope->symbols.end()) {
+            inFunction = inFunction || scope->kind == ScopeInfo::Kind::Function;
+            continue;
+        }
+        const VarInfo& info = found->second;
+        if (!info.type)
+            return {};
+        ast->type = info.type;
+
+        // Other modules, and later input at the REPL, can assign a module's
+        // variables or an object's properties before the function runs.
+        bool assignedFromOutside = inFunction && (scope->kind == ScopeInfo::Kind::Module
+                                                  || scope->kind == ScopeInfo::Kind::TypeBody);
+        if (assignedFromOutside && !info.explicitType && !info.isConst) {
+            ast->type = make_ptr<Type>(*info.type);
+            ast->type.value()->deduction = make_ptr<type::Deduction>();
+            ast->type.value()->deduction->reassigned = true;
+        }
+        return {};
+    }
     return {};
 }
 
@@ -1070,7 +1197,7 @@ std::any TypeDeducer::visit(ptr<ast::Index> ast)
     // if the indexable is a string, indexing yields a string also
     if (ast->indexable->type.has_value()) {
         if (ast->indexable->type.value()->builtin == BuiltinType::String)
-            ast->type = make_ptr<Type>(BuiltinType::String);
+            ast->type = deducedFrom(make_ptr<Type>(BuiltinType::String), { ast->indexable->type.value() });
     }
     return results;
 }

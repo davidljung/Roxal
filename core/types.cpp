@@ -109,6 +109,38 @@ bool roxal::type::isAssignableFrom(BuiltinType target, BuiltinType source)
 }
 
 
+bool Deduction::reliable() const
+{
+    if (reassigned)
+        return false;
+    for (const auto& b : basis)
+        if (!b->reliable())
+            return false;
+    return true;
+}
+
+
+bool Deduction::exact() const
+{
+    if (reassigned || mayBeSubtype)
+        return false;
+    for (const auto& b : basis)
+        if (!b->exact())
+            return false;
+    return true;
+}
+
+
+const Type::ObjectType* Type::objectDetails() const
+{
+    if (obj.has_value() && obj->complete)
+        return &obj.value();
+    if (declaration && declaration->obj.has_value() && declaration->obj->complete)
+        return &declaration->obj.value();
+    return nullptr;
+}
+
+
 std::string Type::toString() const
 {
     auto tspec = (isConst ? "const " : "") + to_string(builtin);

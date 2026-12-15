@@ -1,0 +1,7 @@
+compile time
+f(Target) 7
+f(Target) 7
+run time
+f(Target) 7
+f(Target) 7
+f(int)

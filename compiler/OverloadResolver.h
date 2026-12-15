@@ -3,6 +3,7 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <optional>
 
 #include <core/types.h>
 #include <core/common.h>
@@ -13,7 +14,6 @@
 namespace roxal {
 
 
-class VM;
 
 
 // Selects an overload from a candidate set by ranking each candidate against
@@ -33,9 +33,12 @@ public:
     // Argument observed at the call site. type is null when unknown
     // (e.g. compile-time call with no deduced type for that arg).
     struct ArgInfo {
-        ptr<type::Type> type;
-        bool            isNamed = false;
-        int32_t         nameHash = 0;
+        ptr<type::Type>      type;
+        bool                 isNamed = false;
+        int32_t              nameHash = 0;
+        // At run time, the argument itself: it is ranked by its actual type
+        // and `type` isn't used.
+        std::optional<Value> value;
     };
 
     // One overload to consider. funcType describes the parameter signature
@@ -59,17 +62,22 @@ public:
     //      string -> int — only feasible when the call site is non-strict;
     //      ranked below untyped so a wildcard catches it instead of silently
     //      coercing)
-    //   5: user-defined implicit conversion (operator T() on source, or
-    //      implicit init(S) on target). Admitted permissively by the
-    //      resolver — VM::tryConvertValue is the actual gatekeeper at the
-    //      call boundary and rejects explicit-only conversions.
-    //   6: variadic absorption
+    //   5: user-defined implicit conversion (implicit operator T() on source, or
+    //      implicit init(S) on target)
+    //   6: an object with no conversion operator, rendered as a string
+    //   7: variadic absorption
     // isBetter() compares lexicographically: feasibility, then summed type
-    // rank (lower is better), then defaultsActivated (lower is better).
+    // rank, then subtypeDistance (so the nearest parent type wins), then
+    // defaultsActivated; lower is better for each.
     struct Score {
         bool     feasible           = false;
         uint32_t totalRank          = 0;  // sum of per-arg ranks
+        uint32_t subtypeDistance    = 0;  // sum of steps up to the params' types
         uint16_t defaultsActivated  = 0;  // params satisfied by defaults
+        // Compile time: some arg's type isn't known well enough to say (its
+        // parent type is declared further down, say).  The score is then the
+        // best that the candidate could turn out to have.
+        bool     uncertain          = false;
     };
 
     struct ResolveResult {
@@ -77,18 +85,12 @@ public:
             ResolvedUnique,  // exactly one best candidate; chosenIndex valid
             Ambiguous,       // multiple equally-good candidates; tiedIndices populated
             NoMatch,         // no candidate is feasible
-            NeedsRuntime     // unique with known types, but unknown types could flip the order
+            NeedsRuntime     // types not known at compile time could change the choice
         };
         Kind                  kind = NoMatch;
         uint16_t              chosenIndex = 0;
         std::vector<uint16_t> tiedIndices;
     };
-
-    // For runtime resolution, the resolver can probe user-defined implicit
-    // conversions and walk runtime inheritance chains via the supplied VM.
-    // For compile-time resolution, pass nullptr — only static information
-    // (the type::Type tree) is used for ranking.
-    explicit OverloadResolver(VM* vm = nullptr) : vm_(vm) {}
 
     // Main entry point. staticDispatchAttempt controls how unknown arg types
     // are handled:
@@ -96,8 +98,7 @@ public:
     //           result is ResolvedUnique only when the chosen candidate is
     //           strictly better than every other candidate even allowing for
     //           the unknowns flipping the score. Otherwise NeedsRuntime.
-    //   false - unknown args should not occur (runtime path); each Value's
-    //           type is resolvable via the VM helper.
+    //   false - run time: each ArgInfo has its value.
     ResolveResult resolve(const std::vector<Candidate>& candidates,
                           const std::vector<ArgInfo>&   args,
                           bool                          staticDispatchAttempt,
@@ -135,17 +136,13 @@ public:
     // "f(x :int, y :string) -> bool", suitable for error messages.
     static std::string signatureToString(const ustring& name,
                                          const ptr<type::Type>&    funcType);
-
-private:
-    VM* vm_;  // optional - non-null only for runtime resolution
 };
 
 
 // Helper used by the runtime path: derive a static type::Type representation
 // from a runtime Value, sufficient for the resolver's compatibility tests.
-// For object/actor instances, the returned Type carries the instance type's
-// name so subtype walks can climb it; for primitives, the BuiltinType is
-// set. Returns nullptr if the Value has no meaningful type for ranking.
+// An object, actor or enum value gives its type's name, a primitive its
+// BuiltinType.  Returns nullptr if the Value has no meaningful type for ranking.
 ptr<type::Type> valueRuntimeType(const Value& v);
 
 

@@ -1,0 +1,43 @@
+// A parent type, interface or return type declared further down than its use
+// isn't known when the call is compiled.  The choice of overload must then
+// wait for the call, not rule out the overload taking the parent.
+
+type Early object extends Late:
+    var e :int = 1
+
+type EarlySquare object implements LateShape:
+    func area() -> real:
+        return 4.0
+
+func make() -> LateDerived:
+    return LateDerived()
+
+func f(x :Late):
+    return 'f(Late)'
+
+func f(x :string):
+    return 'f(string)'
+
+func g(x :LateShape):
+    return 'g(LateShape)'
+
+func g(x :string):
+    return 'g(string)'
+
+proc run():
+    var e = Early()
+    var s = EarlySquare()
+    print(f(e))
+    print(g(s))
+    print(f(make()))
+
+type Late object:
+    var a :int = 1
+
+type LateShape interface:
+    func area() -> real
+
+type LateDerived object extends Late:
+    var b :int = 2
+
+run()

@@ -85,6 +85,20 @@ bool convertibleTo(BuiltinType from, BuiltinType to, bool strict=true);
 bool isAssignableFrom(BuiltinType target, BuiltinType source);
 
 
+// How far a type deduced for an expression can be relied on.  Compile time only.
+struct Deduction {
+    bool reassigned { false };   // of an undeclared variable, which may by now hold a value of another type
+    bool mayBeSubtype { false }; // the declared type of a variable or property: the object may be of a subtype
+
+    std::vector<ptr<Deduction>> basis; // what it was deduced from, and so is no more reliable than
+
+    // The value is of this type or a subtype of it.
+    bool reliable() const;
+    // The value is of exactly this type.
+    bool exact() const;
+};
+
+
 struct Type {
     Type() {}
     Type(BuiltinType bt) : builtin(bt) {}
@@ -120,6 +134,12 @@ struct Type {
 
     struct ObjectType { // Object or Actor type
         ustring name;
+
+        // True for the description made from a type's declaration.  False for
+        // a reference to a type, which has only the name: the members below
+        // being empty then says nothing about the type.
+        bool complete { false };
+
         std::optional<ptr<Type>> extends;
         std::vector<ptr<Type>> implements;
 
@@ -172,6 +192,22 @@ struct Type {
     std::optional<FuncType> func;   // if Func
     std::optional<ObjectType> obj;  // if Object or Actor
     std::optional<EnumType> enumer;  // if Enum
+
+    // Compile time only (neither is serialized):
+
+    // For a reference by name, the type its declaration made, when that was
+    // known where the reference appears.
+    ptr<Type> declaration;
+
+    // For the type deduced for an expression; null when it is certain.
+    ptr<Deduction> deduction;
+
+    bool reliable() const { return !deduction || deduction->reliable(); }
+    bool exact() const { return !deduction || deduction->exact(); }
+
+    // The full description of an object or actor type, through the declaration
+    // for a reference; null when it isn't known.
+    const ObjectType* objectDetails() const;
 
     std::string toString() const;
 };

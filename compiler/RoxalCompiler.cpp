@@ -85,7 +85,7 @@ static unsigned long currentProcessId()
     return static_cast<unsigned long>(::getpid());
 #endif
 }
-constexpr std::uint32_t ModuleCacheVersion = 66;   // 66: SetPropAccessor opcode, copy-into no longer stores back (65: annotated declarations' line = their own line, not the @ line)
+constexpr std::uint32_t ModuleCacheVersion = 67;   // 67: overloads chosen at compile time from better type information (66: SetPropAccessor opcode, copy-into no longer stores back; 65: annotated declarations' line = their own line, not the @ line)
 
 std::filesystem::path moduleCachePathFor(const std::filesystem::path& sourcePath) {
     if (sourcePath.empty())
@@ -5214,6 +5214,15 @@ std::any RoxalCompiler::visit(ptr<ast::Variable> ast)
 }
 
 
+// The type deduced for `expr`, or null when there is none to rely on.
+static ptr<type::Type> reliableType(const ptr<ast::Expression>& expr)
+{
+    if (!expr->type.has_value() || !expr->type.value() || !expr->type.value()->reliable())
+        return nullptr;
+    return expr->type.value();
+}
+
+
 std::any RoxalCompiler::visit(ptr<ast::Call> ast)
 {
     SourceNodeScope sourceScope(*this, ast);
@@ -5348,7 +5357,7 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
             argInfos.reserve(ast->args.size());
             for (const auto& a : ast->args) {
                 OverloadResolver::ArgInfo info;
-                info.type = a.second->type.has_value() ? a.second->type.value() : nullptr;
+                info.type = reliableType(a.second);
                 info.isNamed = !a.first.isEmpty();
                 info.nameHash = a.first.isEmpty() ? 0 : a.first.hashCode();
                 argInfos.push_back(info);
@@ -5414,8 +5423,10 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
         const auto& methodName = accessor->member.value();
         if (accessor->arg->type.has_value()) {
             auto recvType = accessor->arg->type.value();
-            // Only attempt for object/actor receivers with a populated obj.
-            if (recvType && recvType->obj.has_value() &&
+            // The index chosen is into the overloads of this type.  A subtype
+            // can replace them with its own, so the receiver must be exactly
+            // of this type; otherwise the choice is made at run time.
+            if (recvType && recvType->exact() && recvType->objectDetails() != nullptr &&
                 (recvType->builtin == type::BuiltinType::Object ||
                  recvType->builtin == type::BuiltinType::Actor))
             {
@@ -5423,9 +5434,9 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
                 // level that declares the method (matches the runtime
                 // shadow-by-name semantics).
                 std::vector<ptr<type::Type>> methodFTs;
-                ptr<type::Type> walked = recvType;
-                while (walked && walked->obj.has_value() && methodFTs.empty()) {
-                    for (const auto& mi : walked->obj.value().methods) {
+                const type::Type::ObjectType* walked = recvType->objectDetails();
+                while (walked) {
+                    for (const auto& mi : walked->methods) {
                         if (mi.name == methodName && mi.funcType) {
                             ptr<type::Type> wrapper = make_ptr<type::Type>(type::BuiltinType::Func);
                             wrapper->func = *mi.funcType;
@@ -5433,10 +5444,9 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
                         }
                     }
                     if (!methodFTs.empty()) break;  // shadow-by-name
-                    if (walked->obj.value().extends.has_value())
-                        walked = walked->obj.value().extends.value();
-                    else
-                        walked = nullptr;
+                    // (an unknown parent ends the walk: decided at run time)
+                    bool hasParent = walked->extends.has_value() && walked->extends.value();
+                    walked = hasParent ? walked->extends.value()->objectDetails() : nullptr;
                 }
 
                 if (methodFTs.size() > 1) {
@@ -5454,7 +5464,7 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
                     argInfos.reserve(ast->args.size());
                     for (const auto& a : ast->args) {
                         OverloadResolver::ArgInfo info;
-                        info.type = a.second->type.has_value() ? a.second->type.value() : nullptr;
+                        info.type = reliableType(a.second);
                         info.isNamed = !a.first.isEmpty();
                         info.nameHash = a.first.isEmpty() ? 0 : a.first.hashCode();
                         argInfos.push_back(info);
@@ -5528,7 +5538,8 @@ std::any RoxalCompiler::visit(ptr<ast::Call> ast)
         auto argType = ast->args[0].second->type.value();
 
         // Check if argument is an object instance type
-        if (argType->builtin == type::BuiltinType::Object && argType->obj.has_value()) {
+        if (argType->builtin == type::BuiltinType::Object && argType->obj.has_value()
+            && argType->obj->complete && argType->reliable()) {
 
             // Generate optimized bytecode for dict construction
             // Stack layout after acceptChildren: [dict_type, object_instance]

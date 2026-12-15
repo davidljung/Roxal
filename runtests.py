@@ -295,6 +295,8 @@ tests = [
     'overload_named_args', 'overload_default_named', 'overload_dotted_module',
     'overload_no_implicit_init', 'overload_method_chain',
     'overload_first_class',
+    'overload_subtype_arg', 'overload_interface_arg', 'overload_implicit_init_arg', 'overload_implicit_operator_arg',
+    'overload_forward_base_arg', 'overload_method_receiver', 'overload_reassigned_arg', 'overload_enum_arg', 'overload_shadowed_arg',
     'complex_type',
     'typededucer_binop', 'typededucer_ops', 'typededucer_until', 'typededucer_if_suffix', 'typededucer_bitwise',
     'time_basic', 'time_quantity', 'time_quantity_arith',

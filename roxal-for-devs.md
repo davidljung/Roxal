@@ -999,14 +999,17 @@ Dict-form construction (`Point({x:1, y:2})`) is routed by ordinary overload reso
 **Resolution rules** (best to worst):
 
 1. **Exact** type match
-2. **Subtype** match (object/actor `extends` or `implements` chain)
+2. **Subtype** match (object/actor `extends` or `implements` chain); of two such parameters, the nearer parent type is better
 3. **Strict-implicit conversion** — safe widening (`byte → int`, `int → real`, etc.) — works in any context
 4. **Untyped wildcard** — a parameter with no declared type matches anything
 5. **Non-strict-only implicit conversion** — lossy or surprising conversions like `string → int`, only allowed when the call site is non-strict (e.g., module-scope code) — ranked below untyped so a wildcard catches the conversion before it silently fires
 6. **User-defined implicit conversion** — `implicit operator T()` on the source or `implicit init(S)` on the target
-7. **Variadic absorption** — args consumed by a `...args` variadic param
+7. **An object rendered as a string** — an object whose type has no `implicit operator string()`, given to a `string` parameter
+8. **Variadic absorption** — args consumed by a `...args` variadic param
 
 A candidate's score is the sum of its per-arg ranks. The lowest-summed candidate wins. Ties are broken by "fewer params filled by their default value." If a tie still remains, the call is **ambiguous** and reported as an error — at compile time when all argument types are known statically, otherwise at runtime, with the conflicting overloads listed.
+
+**Which type of the argument counts.** For a variable declared with a type, it is the declared type: given `var x :Animal = Dog()`, `f(x)` picks `f(a :Animal)` over `f(d :Dog)`. A variable declared without a type can change type when assigned, so it is the type of the value it holds at the call. The object a *method* is called on is different: the overloads are always those of the actual object, so `x.handle(5)` picks among `Dog`'s.
 
 **First-class references** preserve overloading. Assigning `g = foo` (where `foo` is overloaded) binds `g` to the whole overload set; calling `g(...)` still dispatches to the right overload. Same for `g = obj.method`:
 

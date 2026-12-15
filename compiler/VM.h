@@ -492,6 +492,15 @@ public:
     bool invokeFromType(ObjObjectType* type, ObjString* name, const CallSpec& callSpec,
                         const Value& receiver);
     bool invoke(ObjString* name, const CallSpec& callSpec);
+    // Chooses among overloads by the arguments now on the stack.  Error means
+    // the run-time error has been reported.
+    struct OverloadChoice {
+        enum Kind { Chosen, NoMatch, Error } kind;
+        size_t index;
+    };
+    OverloadChoice chooseOverload(const ustring& name, const std::vector<Value>& closures,
+                                  const CallSpec& callSpec, bool noMatchIsError = true);
+
     // Compile-time-resolved method dispatch: like invoke() but skips the
     // OverloadResolver and goes directly to the overload at the given index
     // in the named method's overload set on the receiver's type chain.

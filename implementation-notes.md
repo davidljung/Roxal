@@ -533,6 +533,7 @@ public:
         ptr<type::Type>  type;       // nullptr = unknown at compile time
         bool             isNamed = false;
         int32_t          nameHash = 0;
+        std::optional<Value> value;  // run time: the argument itself
     };
     struct Candidate {
         ptr<type::Type>  funcType;   // FuncType (params + returns)
@@ -542,7 +543,9 @@ public:
     struct Score {
         bool      feasible          = false;
         uint32_t  totalRank         = 0;   // sum of per-arg ArgRank values
+        uint32_t  subtypeDistance   = 0;   // tie-breaker: nearest parent type wins
         uint16_t  defaultsActivated = 0;   // tie-breaker
+        bool      uncertain         = false; // compile time: best it could be
     };
     struct ResolveResult {
         enum Kind { ResolvedUnique, Ambiguous, NoMatch, NeedsRuntime };
@@ -551,7 +554,6 @@ public:
         std::vector<uint16_t> tiedIndices;
     };
 
-    explicit OverloadResolver(VM* vm = nullptr);
     ResolveResult resolve(const std::vector<Candidate>&,
                           const std::vector<ArgInfo>&,
                           bool staticDispatchAttempt,
@@ -567,10 +569,43 @@ public:
 };
 ```
 
-The same instance is used for both compile-time resolution (`vm_ ==
-nullptr`, args may have nullptr types) and runtime resolution (`vm_ !=
-nullptr`, args carry types derived from actual Values via the free
-helper `valueRuntimeType`).
+Compile time and run time share the scoring but rank an argument from
+different information:
+
+* **Compile time** (`matchType`): from the `type::Type`s, which may say only
+  part. `ObjectType::complete` distinguishes the description made from a type's
+  declaration from a reference that has only the name; `Type::declaration`
+  leads from a reference to the description when the TypeDeducer knew it, and
+  `Type::objectDetails()` gives the description or null. A question that the
+  description can't answer (the parent type is declared further down, the type
+  is another module's) makes the score `uncertain`, never infeasible. The
+  compiler then binds the call only if a certain candidate beats the best that
+  the uncertain ones could be; otherwise the result is `NeedsRuntime`.
+* **Run time** (`matchValue`): from the argument's actual `ObjObjectType` --
+  parents, interfaces, implicit inits and conversion operators -- and the
+  parameter's type as its name resolves in the module of the function declaring
+  it (`T`, `mod.T`, `Outer.T`). Names alone are compared only for a type that
+  isn't a name of the module, or that a remote actor has its own copy of.
+
+`VM::chooseOverload()` is the one run-time entry point for functions, bound
+methods, `init` and method invocation. It uses the calling frame's strictness.
+
+#### What the compiler may rely on
+
+`Type::deduction` (compile time only; null when certain) says how far a deduced
+type holds:
+
+* `reliable()` is false for a variable declared without a type that is assigned
+  anywhere in the file, for such a module variable used inside a function
+  (other modules can assign it), and for anything deduced from one. Its
+  argument type is then unknown to the resolver.
+* `exact()` is also false for a variable or property declared with a type, which
+  may hold a subtype. `InvokeOverloadAt` carries an index into the overloads of
+  the receiver's type, and a subtype replaces its parent's set, so the compiler
+  emits it only for an exact receiver.
+
+Assignments are noted on the variable's own `Type`, which every use shares, so
+one that comes later in the file (a loop, a function declared before) counts.
 
 Indices are `uint16_t` for portability and to keep `ResolveResult`
 compact. The struct is in-memory only — never serialized.
@@ -583,15 +618,16 @@ sums rank values into `Score::totalRank`. Lower rank = better match.
 | Rank | Name | Triggered by |
 |---|---|---|
 | 0 | Exact | builtin equality, or same `ObjectType::name` |
-| 1 | Subtype | arg's object/actor type chains via `extends`/`implements` to param's name |
+| 1 | Subtype | arg's object/actor type chains via `extends`/`implements` to the param's type |
 | 2 | StrictImplicitConv | `type::convertibleTo(from, to, /*strict=*/true)` — safe widening (`byte→int`, `int→real`) — valid in any context |
 | 3 | Untyped | param has no declared type — wildcard |
 | 4 | NonStrictImplicitConv | `convertibleTo(from, to, /*strict=*/false)` minus strict cases — only feasible when the call site is non-strict |
-| 5 | UserDefinedImplicitConv | one side is object/actor; `userDefinedImplicitConvFeasible` checks for `implicit operator->T()` on the source or `implicit init(S)` on the target. Permissive when type info is incomplete; runtime `tryConvertValue` is the final gatekeeper |
-| 6 | VariadicAbsorb | arg consumed by a `...args` variadic param |
+| 5 | UserDefinedImplicitConv | `implicit operator T()` on the source, or a one-parameter `implicit init` on the target that takes the argument without a further user conversion |
+| 6 | ObjectToString | an object with no such operator given to a `string` param, rendered |
+| 7 | VariadicAbsorb | arg consumed by a `...args` variadic param |
 
 `isBetter(a, b)` is `feasible > !feasible`, then lower `totalRank`, then
-lower `defaultsActivated`. Equal scores → tied → ambiguity error.
+lower `subtypeDistance`, then lower `defaultsActivated`. Equal scores → tied → ambiguity error.
 
 ### Hybrid dispatch
 
@@ -614,9 +650,8 @@ When some arg types are unknown OR the resolver returns `NeedsRuntime`
 the existing `GetModuleVar`/`GetLocal` + `Call` (or
 `GET_PROP_CHECK + CALL` for methods) sequence — the OverloadSet flows
 to `VM::callValue`'s OverloadSet branch (or `VM::invokeFromType` for
-methods) which dispatches via the same resolver against actual stack
-values. `valueRuntimeType` synthesizes a minimal `type::Type` from a
-runtime Value.
+methods) which dispatches via `chooseOverload` against actual stack
+values.
 
 `NoMatch` and `Ambiguous` results with all types known surface as
 compile errors; otherwise they become runtime errors with a candidate
