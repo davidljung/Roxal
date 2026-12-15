@@ -1,6 +1,7 @@
 #include "ModuleInspect.h"
 #include "debug/ValueRender.h"
 #include "Annotations.h"
+#include "Introspection.h"
 #include "VM.h"
 #include "Object.h"
 #include "ASTGenerator.h"
@@ -1561,56 +1562,6 @@ Value ModuleInspect::inspect_parse_file_builtin(ArgsView args)
 // annotations (ObjModuleType::declAnnotations) that members() reports.
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// The declaration line of a callable: an annotation's line when there is one
-// (it sits directly above the declaration), else the first line of its body.
-int declLine(ObjFunction* fn)
-{
-    if (!fn)
-        return 0;
-    int best = 0;
-    for (const auto& a : fn->annotations)
-        if (a && (best == 0 || a->interval.first.line < best))
-            best = a->interval.first.line;
-    if (best > 0)
-        return best;
-    if (fn->chunk && !fn->chunk->code.empty())
-        return fn->chunk->getLine(0);
-    return 0;
-}
-
-// Every ObjFunction reachable from a callable value: one per overload.
-std::vector<ObjFunction*> functionsOf(const Value& v)
-{
-    std::vector<ObjFunction*> out;
-    if (isClosure(v))
-        out.push_back(asFunction(asClosure(v)->function));
-    else if (isFunction(v))
-        out.push_back(asFunction(v));
-    else if (isBoundMethod(v)) {
-        Value m = asBoundMethod(v)->method;
-        if (isClosure(m))
-            out.push_back(asFunction(asClosure(m)->function));
-        else if (isFunction(m))
-            out.push_back(asFunction(m));
-    }
-    else if (isOverloadSet(v)) {
-        for (const auto& c : asOverloadSet(v)->closures)
-            if (isClosure(c))
-                out.push_back(asFunction(asClosure(c)->function));
-    }
-    return out;
-}
-
-bool isCallableValue(const Value& v)
-{
-    return isClosure(v) || isFunction(v) || isBoundMethod(v)
-        || isOverloadSet(v) || isNative(v) || isBoundNative(v);
-}
-
-} // anonymous namespace
-
 Value ModuleInspect::annotationInfoValue(const ast::Annotation& annot, ObjModuleType* owner,
                                         GCNoParkCover& cover)
 {
@@ -1641,8 +1592,11 @@ Value ModuleInspect::annotationInfoList(const std::vector<ptr<ast::Annotation>>&
     return lst;
 }
 
-Value ModuleInspect::signatureValue(ObjFunction* fn)
+Value ModuleInspect::signatureValue(const CallableSignature& signature)
 {
+    const auto& funcType = signature.funcType;
+    ObjFunction* fn = signature.function;
+
     // Evaluating a suffixed annotation argument (2s) re-enters the interpreter,
     // so a collection can be requested while the half-built mirror objects below
     // are reachable only from these C++ locals -- invisible to the mark phase.
@@ -1651,15 +1605,14 @@ Value ModuleInspect::signatureValue(ObjFunction* fn)
 
     Value sigV = moduleClassInstance(moduleTypeValue, "Signature");
     ObjectInstance* sig = asObjectInstance(sigV);
-    sig->setProperty("name", Value::stringVal(fn->name));
+    if (fn)
+        sig->setProperty("name", Value::stringVal(fn->name));
 
     Value paramsV = Value::listVal();
     Value returnsV = Value::listVal();
-    bool isProc = false;   // proc-ness lives only in the function type
-    if (fn->funcType.has_value() && fn->funcType.value()
-        && fn->funcType.value()->func.has_value()) {
-        const auto& ft = fn->funcType.value()->func.value();
-        isProc = ft.isProc;
+    Value returnValuesV = Value::listVal();
+    if (funcType && funcType->func.has_value()) {
+        const auto& ft = funcType->func.value();
         for (const auto& p : ft.params) {
             Value pV = moduleClassInstance(moduleTypeValue, "Param");
             ObjectInstance* param = asObjectInstance(pV);
@@ -1669,26 +1622,35 @@ Value ModuleInspect::signatureValue(ObjFunction* fn)
                     p.value().hasDefault ? Value::trueVal() : Value::falseVal());
                 param->setProperty("variadic",
                     p.value().variadic ? Value::trueVal() : Value::falseVal());
-                if (p.value().type.has_value() && p.value().type.value())
+                if (p.value().type.has_value() && p.value().type.value()) {
                     param->setProperty("param_type", Value::stringVal(
                         toUnicodeString(p.value().type.value()->toString())));
+                    param->setProperty("type_value", typeValueOf(p.value().type.value(), fn));
+                }
+                param->setProperty("accepts_nil", Value::boolVal(
+                    p.value().acceptsNil || typeAcceptsNil(param->propertySlot(ustring("type_value").hashCode()).value)));
             }
             asList(paramsV)->append(pV);
         }
         for (const auto& r : ft.returnTypes)
-            if (r)
+            if (r) {
                 asList(returnsV)->append(Value::stringVal(toUnicodeString(r->toString())));
+                asList(returnValuesV)->append(typeValueOf(r, fn));
+            }
     }
     sig->setProperty("params", paramsV);
     sig->setProperty("return_types", returnsV);
-    sig->setProperty("is_proc", isProc ? Value::trueVal() : Value::falseVal());
+    sig->setProperty("return_type_values", returnValuesV);
+    sig->setProperty("is_proc", signature.isProc() ? Value::trueVal() : Value::falseVal());
+    sig->setProperty("doc", Value::stringVal(toUnicodeString(signature.doc())));
 
     sig->setProperty("annotations",
-                     annotationInfoList(fn->annotations, annotationOwnerModule(fn), nativeCover));
+                     fn ? annotationInfoList(fn->annotations, annotationOwnerModule(fn), nativeCover)
+                        : Value::listVal());
 
-    if (fn->chunk && !fn->chunk->sourceName.isEmpty())
+    if (fn && fn->chunk && !fn->chunk->sourceName.isEmpty())
         sig->setProperty("source_file", Value::stringVal(fn->chunk->sourceName));
-    sig->setProperty("line", Value::intVal(int64_t(declLine(fn))));
+    sig->setProperty("line", Value::intVal(int64_t(signature.line())));
     return sigV;
 }
 
@@ -1773,10 +1735,77 @@ Value ModuleInspect::inspect_render_builtin(ArgsView args)
     return Value::stringVal(toUnicodeString(renderValue(args[0], opts)));
 }
 
+Value ModuleInspect::signatureList(const std::vector<CallableSignature>& signatures)
+{
+    SimpleMarkSweepGC::GCNoParkScope nativeCover;   // `lst` outlives a re-entrant call
+    Value lst = Value::listVal();
+    for (const auto& signature : signatures)
+        asList(lst)->append(signatureValue(signature));
+    return lst;
+}
+
+// A type's default for a field is the type's own: a program that changes the
+// list it is given mustn't change what new objects start with.
+static Value copyOfDefault(const Value& value)
+{
+    if (isList(value) || isDict(value) || isObjectInstance(value))
+        return value.clone(make_ptr<CloneContext>());
+    return value;
+}
+
+Value ModuleInspect::typeMemberList(ObjObjectType* type)
+{
+    SimpleMarkSweepGC::GCNoParkScope nativeCover;   // as in inspect_members_builtin
+    Value lst = Value::listVal();
+    for (const auto& member : membersOf(type)) {
+        Value mV = moduleClassInstance(moduleTypeValue, "Member");
+        ObjectInstance* m = asObjectInstance(mV);
+        m->setProperty("name", Value::stringVal(member.name));
+        m->setProperty("annotations", Value::listVal());
+
+        const char* kind = "";
+        switch (member.kind) {
+            case TypeMember::Kind::Field:      kind = "field"; break;
+            case TypeMember::Kind::Const:      kind = "const"; break;
+            case TypeMember::Kind::NestedType: kind = "type"; break;
+            case TypeMember::Kind::EnumValue:  kind = "enum_value"; break;
+            case TypeMember::Kind::Method: {
+                bool isProc = !member.signatures.empty() && member.signatures.front().isProc();
+                kind = isProc ? "proc" : "func";
+                m->setProperty("signatures", signatureList(member.signatures));
+                if (!member.signatures.empty()) {
+                    const auto& first = member.signatures.front();
+                    if (first.function)
+                        m->setProperty("annotations",
+                                       annotationInfoList(first.function->annotations,
+                                                          annotationOwnerModule(first.function), nativeCover));
+                }
+                break;
+            }
+        }
+        m->setProperty("kind", Value::stringVal(toUnicodeString(kind)));
+        m->setProperty("doc", Value::stringVal(toUnicodeString(member.doc)));
+        m->setProperty("value", copyOfDefault(member.value));
+        if (member.declaredType.isNonNil()) {
+            m->setProperty("declared_type",
+                           Value::stringVal(toUnicodeString(declaredTypeName(member.declaredType))));
+            m->setProperty("type_value", member.declaredType);
+        }
+        m->setProperty("accepts_nil", Value::boolVal(member.acceptsNil && !member.readOnly));
+        m->setProperty("read_only", Value::boolVal(member.readOnly || member.kind != TypeMember::Kind::Field));
+        asList(lst)->append(mV);
+    }
+    return lst;
+}
+
 Value ModuleInspect::inspect_members_builtin(ArgsView args)
 {
+    if (args.size() >= 1 && isDeclaredType(args[0]))
+        return typeMemberList(asDeclaredType(args[0]));
+    if (args.size() >= 1 && !isModuleType(args[0]) && (isTypeSpec(args[0]) || args[0].isType()))
+        return Value::listVal();   // a builtin type: so a caller can recurse into any type
     if (args.size() < 1 || !isModuleType(args[0]))
-        throw std::invalid_argument("inspect.members expects a module");
+        throw std::invalid_argument("inspect.members expects a module or a type");
     ObjModuleType* mod = asModuleType(args[0]);
 
     // Same cover signatureValue takes: building the Member mirrors evaluates
@@ -1789,35 +1818,30 @@ Value ModuleInspect::inspect_members_builtin(ArgsView args)
         ustring name;
         Value value;
         std::string kind;
-        int line;
-        ObjFunction* fn;    // first overload, for callables; else nullptr
+        std::vector<CallableSignature> signatures;   // for callables
+        int line;                                    // likewise: the first overload's
     };
     std::vector<Entry> entries;
     for (const auto& nv : mod->vars.snapshot()) {
         const ustring& name = nv.first;
         const Value& v = nv.second;
-        std::string kind;
-        int line = 0;
-        ObjFunction* fn = nullptr;
+        Entry entry { name, v, {}, {}, 0 };
         if (isModuleType(v))
-            kind = "module";
+            entry.kind = "module";
         else if (isObjectType(v) || isTypeSpec(v))
-            kind = "type";
+            entry.kind = "type";
         else if (isCallableValue(v)) {
-            auto fns = functionsOf(v);
-            bool isProc = false;
-            if (!fns.empty()) {
-                fn = fns.front();
-                line = declLine(fn);
-                if (fn->funcType.has_value() && fn->funcType.value()
-                    && fn->funcType.value()->func.has_value())
-                    isProc = fn->funcType.value()->func.value().isProc;
+            entry.signatures = signaturesOf(v);
+            entry.kind = "func";
+            if (!entry.signatures.empty()) {
+                entry.line = entry.signatures.front().line();
+                if (entry.signatures.front().isProc())
+                    entry.kind = "proc";
             }
-            kind = isProc ? "proc" : "func";
         }
         else
-            kind = mod->constVars.count(name.hashCode()) ? "const" : "var";
-        entries.push_back(Entry{ name, v, kind, line, fn });
+            entry.kind = mod->constVars.count(name.hashCode()) ? "const" : "var";
+        entries.push_back(std::move(entry));
     }
 
     // Callables in declaration order (the order tests are written in matters to
@@ -1847,14 +1871,23 @@ Value ModuleInspect::inspect_members_builtin(ArgsView args)
         // declAnnotations, so it falls through to ObjFunction::annotations and
         // members() agrees with signatures().  An overload set reports the
         // first overload's, matching how `line` is chosen above.
-        if (const auto* declNodes = declAnnotationNodes(mod, e.name))
+        ObjFunction* fn = e.signatures.empty() ? nullptr : e.signatures.front().function;
+        const auto* declNodes = declAnnotationNodes(mod, e.name);
+        if (declNodes)
             m->setProperty("annotations", annotationInfoList(*declNodes, mod, nativeCover));
-        else if (e.fn)
+        else if (fn)
             m->setProperty("annotations",
-                           annotationInfoList(e.fn->annotations, annotationOwnerModule(e.fn),
-                                              nativeCover));
+                           annotationInfoList(fn->annotations, annotationOwnerModule(fn), nativeCover));
         else
             m->setProperty("annotations", Value::listVal());
+
+        std::string doc = declNodes ? docFromAnnotations(*declNodes) : std::string();
+        if (doc.empty() && !e.signatures.empty())
+            doc = e.signatures.front().doc();
+        if (doc.empty() && isDeclaredType(e.value))
+            doc = toUTF8StdString(asDeclaredType(e.value)->doc);
+        m->setProperty("doc", Value::stringVal(toUnicodeString(doc)));
+        m->setProperty("signatures", signatureList(e.signatures));
 
         asList(lst)->append(mV);
     }
@@ -1865,12 +1898,7 @@ Value ModuleInspect::inspect_signatures_builtin(ArgsView args)
 {
     if (args.size() < 1 || !isCallableValue(args[0]))
         throw std::invalid_argument("inspect.signatures expects a callable");
-    SimpleMarkSweepGC::GCNoParkScope nativeCover;   // `lst` outlives a re-entrant call
-    Value lst = Value::listVal();
-    for (ObjFunction* fn : functionsOf(args[0]))
-        if (fn)
-            asList(lst)->append(signatureValue(fn));
-    return lst;
+    return signatureList(signaturesOf(args[0]));
 }
 
 Value ModuleInspect::inspect_call_builtin(ArgsView args)

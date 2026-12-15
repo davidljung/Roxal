@@ -1,0 +1,44 @@
+// Signatures name the user types of parameters and return types, in help()
+// and in inspect.
+import inspect
+
+type Point object:
+    var x :real
+    type Part object:
+        var id :int = 0
+    func scaled(k :real) -> Point:
+        return this
+
+type Color enum:
+    Red
+    Green
+
+type Shape interface:
+    func area() -> real
+
+func f(p :Point, c :Color, s :Shape, xs :list) -> Point:
+    return p
+
+func part(p :Point.Part) -> Point.Part:
+    return p
+
+func both(p :Point) -> [Point, Color, int]:
+    return [p, Color.Red, 1]
+
+func later(x :Later) -> Later:
+    return x
+
+type Later object:
+    var y :int = 0
+
+print(help(f))
+print(help(part))
+print(help(both))
+print(help(later))
+print(help(Point().scaled))
+
+for s in inspect.signatures(f):
+    for p in s.params:
+        print("{p.name} {p.param_type}")
+    print(s.return_types)
+print(inspect.signatures(both)[0].return_types)

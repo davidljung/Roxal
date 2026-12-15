@@ -116,6 +116,8 @@ struct Type {
             std::optional<ptr<Type>> type;
             bool hasDefault = false;
             bool variadic = false;  // true if ...name syntax (collects remaining positional args)
+            bool acceptsNil = false;  // nil may be passed whatever the type, to mean "not given";
+                                      // only native functions made from a schema say so
         };
 
         bool isProc; // proc or func?

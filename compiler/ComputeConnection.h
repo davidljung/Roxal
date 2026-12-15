@@ -6,7 +6,6 @@
 #include <core/Output.h>
 #include <compiler/Value.h>
 #include <compiler/Object.h>
-#include <compiler/CallableInfo.h>
 #include "ComputeProtocol.h"
 
 #include <atomic>

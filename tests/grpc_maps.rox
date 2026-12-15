@@ -1,0 +1,54 @@
+
+// A proto map<K, V> is a dict, both ways.  The server's Echo adds an entry
+// "server" to `attrs` and `named`, and leaves the other maps alone.
+import roxal_examples.*
+
+var svc = EverythingService("__GRPC_TEST_ADDR__", { 'timeout_ms': 2000 })
+
+// Empty by default, and each message has its own.
+var a = Everything()
+var b = Everything()
+a.attrs['only a'] = 1
+print(a.attrs)
+print(b.attrs)
+print(Everything().attrs)
+
+// Empty maps
+var empty = svc.Echo(payload=b).payload
+print(empty.attrs)
+print(empty.named['server'].note)
+print(empty.numbered)
+print(empty.shades)
+
+// String and int keys; scalar, message and enum values
+var sent = Everything(
+    attrs={ 'x': 10, 'a': -20 },
+    named={ 'first': Nested(note='one', count=1) },
+    numbered={ 7: Nested(note='seven', count=7), -3: Nested(note='minus three', count=3) },
+    shades={ 'sky': Color.COLOR_BLUE, 'rose': Color.COLOR_RED })
+var got = svc.Echo(payload=sent).payload
+print(got.attrs)
+print(len(got.named))
+print(got.named['first'].note)
+print(got.named['server'].count)
+for k in got.numbered:
+    print("{k} {got.numbered[k].note} {got.numbered[k].count}")
+print(got.shades['sky'] == Color.COLOR_BLUE)
+print(got.shades['rose'] == Color.COLOR_RED)
+
+// What came back can be sent again
+var again = svc.Reverse(payload=got).payload
+print(again.attrs)
+print(again.numbered[7].note)
+
+// What a map can't hold
+proc attempt(message):
+    try:
+        var reply = svc.Echo(payload=message)
+        wait(for=reply)
+        print(reply.status)
+    except e:
+        print(e)
+attempt(Everything(named={ 'none': nil }))
+attempt(Everything(attrs=nil))
+attempt(Everything(attrs={ 5: 1 }))

@@ -14,7 +14,12 @@ missing=nil
 missing with default=7
 has test=true has fixture=false
 doc=a documented function
+doc field=a documented function
+plain doc=[]
 plain is_proc=true
 overloads=2
   over["x"]
   over["x", "y"]
+print sigs=1
+print name=[] params=["value", "end", "flush", "here", "channel"] is_proc=true
+print annotations=0 file=nil line=0

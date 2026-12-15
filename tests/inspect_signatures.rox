@@ -34,6 +34,8 @@ print('missing=' + string(t.arg('nope')))
 print('missing with default=' + t.arg('nope', 7))
 print('has test=' + s.has('test') + ' has fixture=' + s.has('fixture'))
 print('doc=' + s.annotation('doc').arg(0))
+print('doc field=' + s.doc)
+print('plain doc=[' + inspect.signatures(plain)[0].doc + ']')
 
 print('plain is_proc=' + inspect.signatures(plain)[0].is_proc)
 
@@ -41,3 +43,10 @@ var overloads = inspect.signatures(over)
 print('overloads=' + len(overloads))
 for o in overloads:
   print('  over' + o.param_names())
+
+// A native function has the signature it was registered with, but no name,
+// annotations or source position of its own.
+var n = inspect.signatures(print)
+print('print sigs=' + len(n))
+print('print name=[' + n[0].name + '] params=' + n[0].param_names() + ' is_proc=' + n[0].is_proc)
+print('print annotations=' + len(n[0].annotations) + ' file=' + string(n[0].source_file) + ' line=' + n[0].line)

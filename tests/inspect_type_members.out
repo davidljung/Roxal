@@ -1,0 +1,64 @@
+<type object Thing>
+  field items = [1, 2]
+  field untyped = nil
+  const LIMIT :int (<type const int>) = 4
+  field size :real (<type real>) = 1.5
+  field colour :Color (<type enum>) = Green
+  field at :Thing (<type object Thing>) = nil
+  field doubled :int (<type int>) = 8
+  field count :int (<type int>) = nil read-only
+  proc inherited = nil 'does little'
+    [["n", <type int>]] -> [] [] 'does little'
+  func shown = nil 'by number'
+    [["a", <type int>]] -> ["Part"] [<type object Part>] 'by number'
+    [["a", <type string>]] -> ["Thing"] [<type object Thing>] ''
+    @slow [2]
+  type Part
+<type enum>
+  enum_value Red = Red
+  enum_value Green = Green
+  enum_value Blue = Blue
+<type interface Shape>
+  field corner :Base (<type object Base>) = nil read-only
+  field name :string (<type string>) = nil
+  func area = nil
+    [] -> ["real"] [<type real>] ''
+<type actor Worker>
+  func run = nil
+    [["job", <type string>]] -> ["bool"] [<type bool>] ''
+3
+[1, 2]
+["t"]
+[]
+inspect.members expects a module or a type
+inspect.members expects a module or a type
+type Thing object
+Properties:
+  items: any
+  untyped: any
+  LIMIT: int
+  size: real
+  colour: Color
+  at: Thing
+  doubled: int
+  count: int
+Methods:
+  inherited: proc(n :int=) - does little
+  shown: func(a :int)→Part - by number
+  shown: func(a :string)→Thing
+Types:
+  Part: object
+
+type Color enum
+Properties:
+  <none>
+Methods:
+  <none>
+Values:
+  Red: 0
+  Green: 5
+  Blue: 7
+
+func(a :int)→Part
+by number
+func(a :string)→Thing

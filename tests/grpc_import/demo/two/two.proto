@@ -1,0 +1,21 @@
+// Fixture for the grpc_import_packages test: has a type with the name of one
+// that it imports.
+syntax = "proto3";
+
+package demo.two;
+
+import "demo/common/common.proto";
+
+message Mode {
+    string own = 1;
+}
+
+message Setting {
+    demo.common.Mode mode = 1;
+    Mode own_mode = 2;
+    demo.common.Stamp stamp = 3;
+}
+
+service TwoService {
+    rpc Set(Setting) returns (Mode);
+}

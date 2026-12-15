@@ -1,0 +1,59 @@
+1
+Echo -> ["EchoResponse"] is_proc=false
+  payload :Everything has_default=true accepts_nil=true
+  request :EchoRequest has_default=true accepts_nil=true
+1
+Ping -> [] is_proc=false
+  request :PingRequest has_default=true accepts_nil=true
+1
+Status -> ["string"] is_proc=false
+  message :string has_default=true accepts_nil=true
+  request :StatusRequest has_default=true accepts_nil=true
+1
+Presence -> ["PresenceReply"] is_proc=false
+  limit :int has_default=true accepts_nil=true
+  ratio :real has_default=true accepts_nil=true
+  on :bool has_default=true accepts_nil=true
+  note :string has_default=true accepts_nil=true
+  color :Color has_default=true accepts_nil=true
+  num :int has_default=true accepts_nil=true
+  word :string has_default=true accepts_nil=true
+  nested :Nested has_default=true accepts_nil=true
+  plain :int has_default=true accepts_nil=false
+  request :PresenceRequest has_default=true accepts_nil=true
+1
+ServerStream -> ["signal"] is_proc=false
+  count :int has_default=true accepts_nil=false
+  value :int has_default=true accepts_nil=false
+  request :StreamRequest has_default=true accepts_nil=true
+1
+ClientStream -> ["StreamResponse"] is_proc=false
+  count :nil has_default=true accepts_nil=true
+  value :nil has_default=true accepts_nil=true
+  request :nil has_default=true accepts_nil=true
+payload :Everything
+field label :string
+field level :Level
+field part :Part
+field parts :list
+type Part :nil
+func close
+func init
+func Echo
+  {"service": "roxal_examples.EverythingService", "method": "Echo", "request": "roxal_examples.EchoRequest", "response": "roxal_examples.EchoResponse", "client_streaming": false, "server_streaming": false}
+func Reverse
+  {"service": "roxal_examples.EverythingService", "method": "Reverse", "request": "roxal_examples.EchoRequest", "response": "roxal_examples.EchoResponse", "client_streaming": false, "server_streaming": false}
+func Status
+  {"service": "roxal_examples.EverythingService", "method": "Status", "request": "roxal_examples.StatusRequest", "response": "roxal_examples.StatusResponse", "client_streaming": false, "server_streaming": false}
+func Ping
+  {"service": "roxal_examples.EverythingService", "method": "Ping", "request": "roxal_examples.PingRequest", "response": "roxal_examples.PingResponse", "client_streaming": false, "server_streaming": false}
+func Presence
+  {"service": "roxal_examples.EverythingService", "method": "Presence", "request": "roxal_examples.PresenceRequest", "response": "roxal_examples.PresenceReply", "client_streaming": false, "server_streaming": false}
+func ServerStream
+  {"service": "roxal_examples.EverythingService", "method": "ServerStream", "request": "roxal_examples.StreamRequest", "response": "roxal_examples.StreamResponse", "client_streaming": false, "server_streaming": true}
+func ClientStream
+  {"service": "roxal_examples.EverythingService", "method": "ClientStream", "request": "roxal_examples.StreamRequest", "response": "roxal_examples.StreamResponse", "client_streaming": true, "server_streaming": false}
+func BiStream
+  {"service": "roxal_examples.EverythingService", "method": "BiStream", "request": "roxal_examples.StreamRequest", "response": "roxal_examples.StreamResponse", "client_streaming": true, "server_streaming": true}
+addr :string has_default=true
+opts :dict has_default=true

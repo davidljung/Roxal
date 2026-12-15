@@ -48,6 +48,8 @@ message Everything {
   // Maps
   map<string, int32> attrs = 30;
   map<string, Nested> named = 31;
+  map<int32, Nested> numbered = 32;
+  map<string, Color> shades = 33;
 
   // Types declared inside the message: Everything.Level, Everything.Detail,
   // Everything.Detail.Part.
@@ -109,12 +111,33 @@ message StreamResponse {
   string status = 3;    // Status message
 }
 
+// Fields that can be told apart from their default when unset.
+message PresenceRequest {
+  optional int32 limit = 1;
+  optional double ratio = 2;
+  optional bool on = 3;
+  optional string note = 4;
+  optional Color color = 5;
+  oneof pick {
+    int32 num = 6;
+    string word = 7;
+    Nested nested = 8;
+  }
+  int32 plain = 9;   // this one can't
+}
+
+message PresenceReply {
+  string given = 1;          // the fields that the server sees as set
+  PresenceRequest echo = 2;
+}
+
 // Service without streaming to exercise stub generation and type mapping.
 service EverythingService {
   rpc Echo(EchoRequest) returns (EchoResponse);
   rpc Reverse(EchoRequest) returns (EchoResponse);
   rpc Status(StatusRequest) returns (StatusResponse);
   rpc Ping(PingRequest) returns (PingResponse);
+  rpc Presence(PresenceRequest) returns (PresenceReply);
 
   // Server streaming: returns 'count' responses with incrementing values
   rpc ServerStream(StreamRequest) returns (stream StreamResponse);

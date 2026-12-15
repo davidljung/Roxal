@@ -1,0 +1,14 @@
+// A remote actor's method can declare a return type that isn't a name of the
+// module, such as a nested one.
+type Outer object:
+  type Inner object:
+    var n :int = 0
+
+type Worker actor:
+  func count() -> Outer.Inner:
+    return nil
+  func twice(n :int) -> int:
+    return n * 2
+
+var worker = Worker() at "__COMPUTE_TEST_ADDR__"
+print(worker.twice(21))

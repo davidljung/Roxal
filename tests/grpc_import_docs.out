@@ -1,0 +1,53 @@
+enum_value LIGHT_OFF: 'not lit'
+enum_value LIGHT_ON: 'lit, at the level set'
+enum_value LIGHT_AUTO: ''
+field name: 'unique in the house'
+field level: '0 to 1'
+field light: ''
+field place: ''
+type Place: 'Where it is.'
+func close: ''
+func init: ''
+func Set: 'Set a lamp, and give it as it was before.'
+func Get: ''
+func Watch: 'each change'
+Lamp: 'A lamp,
+described in a block comment.'
+LampService: 'Controls the lamps.'
+Light: 'How a lamp is lit.
+
+  Indented text keeps its indent.'
+Plain: ''
+Torch: ''
+type Light enum
+How a lamp is lit.
+
+  Indented text keeps its indent.
+Properties:
+  <none>
+Methods:
+  <none>
+Values:
+  LIGHT_OFF: 0 - not lit
+  LIGHT_ON: 1 - lit, at the level set
+  LIGHT_AUTO: 2
+
+type Lamp object
+A lamp,
+described in a block comment.
+Properties:
+  name: string - unique in the house
+  level: real or nil - 0 to 1
+  light: Light
+  place: Place
+Methods:
+  <none>
+Types:
+  Place: object - Where it is.
+
+func(name :string=, level :real=, light :Light=, place :Lamp.Place=, request :Lamp=)→Lamp
+Set a lamp, and give it as it was before.
+unique in the house
+Set documented.proto 37
+Get documented.proto 39
+Watch documented.proto 41

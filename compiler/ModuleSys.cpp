@@ -21,7 +21,6 @@
 #include "FFI.h"
 #endif
 #include "Introspection.h"
-#include "CallableInfo.h"
 #ifdef ROXAL_ENABLE_XML
 #include <pugixml.hpp>
 #endif
@@ -567,10 +566,25 @@ std::string typeHelpString(ObjObjectType* type, bool isInstance = false)
     if (isInstance)
         out << " instance";
     out << "\n";
+    if (!type->doc.isEmpty())
+        out << toUTF8StdString(type->doc) << "\n";
     out << "Properties:\n";
-    out << formatSymbolEntries(collectPropertyEntries(type), 2, 100, "<none>");
+    out << formatSymbolEntries(collectFieldEntries(type), 2, 100, "<none>");
     out << "Methods:\n";
     out << formatSymbolEntries(collectMethodEntries(type), 2, 100, "<none>");
+
+    std::vector<SymbolEntry> nestedTypes, enumValues;
+    for (const auto& member : membersOf(type)) {
+        if (member.kind == TypeMember::Kind::NestedType)
+            nestedTypes.push_back({ toUTF8StdString(member.name),
+                                    describeTypeKind(asDeclaredType(member.value)), member.doc });
+        else if (member.kind == TypeMember::Kind::EnumValue)
+            enumValues.push_back({ toUTF8StdString(member.name), std::to_string(member.value.asEnum()), member.doc });
+    }
+    if (!nestedTypes.empty())
+        out << "Types:\n" << formatSymbolEntries(nestedTypes, 2);
+    if (!enumValues.empty())
+        out << "Values:\n" << formatSymbolEntries(enumValues, 2);
     return out.str();
 }
 
@@ -1856,12 +1870,17 @@ Value ModuleSys::help_builtin(VM& vm, ArgsView args)
     Value target = args[0];
 
     if (isCallableValue(target)) {
-        CallableInfo info = describeCallable(target);
-        std::string result = info.signature.value_or("");
-        if (!info.doc.empty()) {
-            if (!result.empty())
-                result += "\n";
-            result += info.doc;
+        // each overload's signature, followed by its doc
+        std::string result;
+        for (const auto& signature : signaturesOf(target)) {
+            for (const std::string& part : { signature.funcType ? signature.funcType->toString() : "",
+                                             signature.doc() }) {
+                if (part.empty())
+                    continue;
+                if (!result.empty())
+                    result += "\n";
+                result += part;
+            }
         }
         return Value::stringVal(toUnicodeString(result));
     }
@@ -1879,8 +1898,9 @@ Value ModuleSys::help_builtin(VM& vm, ArgsView args)
         isInstance = true;
     }
 
-    if (isObjectType(target)) {
-        return Value::stringVal(toUnicodeString(typeHelpString(asObjectType(target), isInstance)));
+    if (isDeclaredType(target)) {
+        return Value::stringVal(toUnicodeString(
+            typeHelpString(asDeclaredType(target), isInstance)));
     }
 
     SymbolEntry entry;
@@ -4920,10 +4940,11 @@ Value ModuleSys::gc_config_builtin(VM& vm, ArgsView args)
 // byte of a raw writeValue stream (always a ValueType tag <= ~30 or the Boxed
 // sentinel 0xff), so a foreign/headerless stream is cleanly rejected.
 static constexpr uint8_t SerializeMagic = 0x52;        // 'R'
+// 7: an object type's record has docs, and its properties acceptsNil.
 // 4: ObjModuleType's record grew declAnnotations (annotations on top-level
 // var/const/type declarations).  A serialized function embeds its module type
 // via ObjFunction::write, so the shared writeValue() stream changed shape.
-static constexpr uint32_t SerializeFormatVersion = 6;
+static constexpr uint32_t SerializeFormatVersion = 7;
 
 Value ModuleSys::serialize_builtin(VM& vm, ArgsView args)
 {

@@ -2166,6 +2166,14 @@ struct ObjObjectType : public ObjTypeSpec
         // the FFI marshals during a call, where that namespace is out of reach.
         // Nil for scalar arrays and every non-array member.
         Value ctypeElemType { Value::nilVal() };
+        // nil may be assigned whatever the type, to mean "not set".  No Roxal
+        // declaration says this; it is for types made from a schema that tells
+        // an unset field from one set to its default (see ProtoAdapter).
+        bool acceptsNil { false };
+
+        // `value` as assigning it to the property stores it: converted to the
+        // declared type, if there is one.  Throws if it can't be.
+        Value convert(Value value, bool strict) const;
     };
     std::unordered_map<int32_t, Property> properties;
     std::vector<int32_t> propertyOrder;
@@ -2241,6 +2249,12 @@ struct ObjObjectType : public ObjTypeSpec
         ast::Access access { ast::Access::Public };
     };
     std::unordered_map<int32_t, NestedType> nestedTypes;
+
+    // What the declarations say, for help() and inspect: of the type, and of
+    // its properties or an enum's labels (name hash -> text), where there is
+    // any.  A method's is its function's.
+    ustring doc;
+    std::map<int32_t, ustring> memberDocs;
 
     // global enum type id -> ObjObjectType
     //  TODO: make thread safe?

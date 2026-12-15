@@ -808,10 +808,9 @@ std::any TypeDeducer::visit(ptr<ast::Function> ast)
                 retType = make_ptr<Type>(std::get<BuiltinType>(returnTypes[ri]));
             }
             else if (std::holds_alternative<TypeName>(returnTypes[ri])) {
-                // Nameless: futures and remote calls read a function's return
-                // type at run time, and would act on a name.
-                // TODO: give it the name
-                retType = make_ptr<Type>(BuiltinType::Object);
+                retType = typeReference(std::get<TypeName>(returnTypes[ri]));
+                retType->deduction = make_ptr<type::Deduction>();
+                retType->deduction->mayBeSubtype = true;
             }
             // Mark return type as const if explicitly qualified (-> const T).
             // Default is mutable (isConst=false). Only -> const T freezes at actor boundary.
@@ -1151,7 +1150,8 @@ std::any TypeDeducer::visit(ptr<ast::Call> ast)
             auto f = ctype->func.value();
             if (!f.returnTypes.empty()) {
                 if (f.returnTypes.size() == 1) {
-                    ast->type = f.returnTypes[0];
+                    // (the callable may be a variable that changes)
+                    ast->type = deducedFrom(make_ptr<Type>(*f.returnTypes[0]), { f.returnTypes[0], ctype });
                 } else {
                     // Multi-return: the call yields a list of the declared
                     // values (destructurable via '[a, b] = f()').

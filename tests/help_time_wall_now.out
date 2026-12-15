@@ -1,2 +1,2 @@
-func(tz :string=)→object
+func(tz :string=)→Time
 capture the current wall-clock time

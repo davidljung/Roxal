@@ -12,6 +12,7 @@
 #include <google/protobuf/descriptor.pb.h>
 
 #include <algorithm>
+#include <sstream>
 #include <memory>
 #include <filesystem>
 #include <fstream>
@@ -230,54 +231,74 @@ std::string ProtoAdapter::getMessageNameFromMethod(const std::string& methodName
 }
 
 
-std::vector<Value> ProtoAdapter::allocateObjects(const std::string& protoFile)
+// The comment on a declaration: the one above it, else the one after it.
+template<typename Desc>
+static std::string commentOn(const Desc* declaration)
+{
+    google::protobuf::SourceLocation location;
+    if (!declaration->GetSourceLocation(&location))
+        return {};
+    // "// text" arrives as " text"
+    std::istringstream comment(location.leading_comments.empty() ? location.trailing_comments
+                                                                 : location.leading_comments);
+    std::string text, line;
+    while (std::getline(comment, line)) {
+        if (!line.empty() && line.front() == ' ')
+            line.erase(0, 1);
+        line.erase(line.find_last_not_of(" \t\r") + 1);
+        if (!text.empty() || !line.empty())
+            text += line + "\n";
+    }
+    text.erase(text.find_last_not_of('\n') + 1);
+    return text;
+}
+
+
+ProtoAdapter::FileTypes ProtoAdapter::allocateObjects(const std::string& protoFile)
 {
     std::lock_guard<std::recursive_mutex> lk(m_mutex);
 
-    std::vector<Value> objects;
+    FileTypes types;
     const std::string importName = importNameFor(protoFile);
     if (importName.empty())
-        return objects;
+        return types;
 
     auto* file_desc = m_pool->FindFileByName(importName);
 
     if (!file_desc) {
         logError("Unable to import proto file: " + protoFile);
-        return objects;
+        return types;
     }
 
-    // Process dependencies first (imported proto files)
-    for (int d = 0; d < file_desc->dependency_count(); ++d) {
-        const auto* depFile = file_desc->dependency(d);
-        if (depFile) {
-            // Recursively allocate objects from dependency (if not already processed)
-            // Use file name as marker since multiple files can share same package
-            std::string depFileName = depFile->name();
-            std::string processedKey = "_file_processed:" + depFileName;
-            if (m_declByFullName->find(processedKey) == m_declByFullName->end()) {
-                // Mark as processed to avoid infinite recursion
-                (*m_declByFullName)[processedKey] = Value::nilVal();
-                auto depObjects = allocateObjectsFromFileDesc(depFile);
-                objects.insert(objects.end(), depObjects.begin(), depObjects.end());
-            }
-        }
-    }
-
+    registerTypes(file_desc);
     m_lastPackage = file_desc->package();
 
-    // Use helper to register types from this file
-    auto mainObjects = allocateObjectsFromFileDesc(file_desc);
-    objects.insert(objects.end(), mainObjects.begin(), mainObjects.end());
+    auto addTypes = [&](const FileDescriptor* file, std::vector<Value>& to) {
+        for (int e = 0; e < file->enum_type_count(); ++e)
+            to.push_back(declForFullName(file->enum_type(e)->full_name()));
+        for (int m = 0; m < file->message_type_count(); ++m)
+            to.push_back(declForFullName(file->message_type(m)->full_name()));
+    };
+    addTypes(file_desc, types.own);
 
-    return objects;
+    std::vector<const FileDescriptor*> files { file_desc };   // breadth first
+    std::unordered_set<const FileDescriptor*> seen { file_desc };
+    for (size_t f = 0; f < files.size(); ++f)
+        for (int d = 0; d < files[f]->dependency_count(); ++d)
+            if (const auto* imported = files[f]->dependency(d); seen.insert(imported).second) {
+                files.push_back(imported);
+                addTypes(imported, types.imported);
+            }
+    return types;
 }
 
-std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::protobuf::FileDescriptor* file_desc)
+void ProtoAdapter::registerTypes(const google::protobuf::FileDescriptor* file_desc)
 {
-    std::vector<Value> objects;
+    if (!m_filesWithTypes.insert(file_desc->name()).second)
+        return;
 
-    if (!file_desc)
-        return objects;
+    for (int d = 0; d < file_desc->dependency_count(); ++d)
+        registerTypes(file_desc->dependency(d));
 
     // topLevel: an enum of the file, which is a name of the module.  An enum
     // declared inside a message is known only through that message's type.
@@ -291,6 +312,7 @@ std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::proto
 
         Value declVal = Value::objectTypeVal(toUnicodeString(enumDesc->name()), false, false, true);
         ObjObjectType* enumObj = asObjectType(declVal);
+        enumObj->doc = toUnicodeString(commentOn(enumDesc));
 
         for (int v = 0; v < enumDesc->value_count(); ++v) {
             const auto* valueDesc = enumDesc->value(v);
@@ -302,13 +324,13 @@ std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::proto
             }
             Value enumValue = Value::enumVal(static_cast<int16_t>(number), enumObj->enumTypeId);
             enumObj->enumLabelValues[labelName.hashCode()] = std::make_pair(labelName, enumValue);
+            if (std::string doc = commentOn(valueDesc); !doc.empty())
+                enumObj->memberDocs[labelName.hashCode()] = toUnicodeString(doc);
         }
 
         m_declByFullName->emplace(enumDesc->full_name(), declVal);
-        if (topLevel) {
+        if (topLevel)
             m_declByShortName->emplace(enumDesc->name(), declVal);
-            objects.push_back(declVal);
-        }
     };
 
     for (int e = 0; e < file_desc->enum_type_count(); ++e)
@@ -328,6 +350,7 @@ std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::proto
 
         Value declVal = Value::objectTypeVal(toUnicodeString(msgDesc->name()), false);
         ObjObjectType* obj = asObjectType(declVal);
+        obj->doc = toUnicodeString(commentOn(msgDesc));
         // Before the nested messages, one of which may have a field of this type.
         m_declByFullName->emplace(msgDesc->full_name(), declVal);
 
@@ -403,9 +426,18 @@ std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::proto
                     break;
             }
 
-            if (field->is_repeated()) {
+            if (field->is_map()) {
+                prop.type = Value::typeSpecVal(ValueType::Dict);
+                def = Value::dictVal();
+            }
+            else if (field->is_repeated()) {
                 prop.type = Value::typeSpecVal(ValueType::List);
                 def = Value::listVal();
+            }
+            else if (field->has_presence()) {
+                // Unset is distinct from set to the default: nil is unset.
+                prop.acceptsNil = true;
+                def = Value::nilVal();
             }
 
             prop.initialValue = def;
@@ -413,19 +445,34 @@ std::vector<Value> ProtoAdapter::allocateObjectsFromFileDesc(const google::proto
             auto hash = prop.name.hashCode();
             obj->properties.emplace(hash, prop);
             obj->propertyOrder.push_back(hash);
+            if (std::string doc = commentOn(field); !doc.empty())
+                obj->memberDocs[hash] = toUnicodeString(doc);
         }
 
-        if (topLevel) {
+        if (topLevel)
             m_declByShortName->emplace(msgDesc->name(), declVal);
-            objects.push_back(declVal);
-        }
         return declVal;
     };
 
     for (int i = 0; i < file_desc->message_type_count(); i++)
         registerMessage(file_desc->message_type(i), true);
 
-    return objects;
+    // Now that all the types are there, give the message fields theirs: a
+    // message can have a field of its own type, or of one declared after it.
+    std::function<void(const Descriptor*)> typeMessageFields = [&](const Descriptor* msgDesc) {
+        ObjObjectType* obj = asObjectType(declForFullName(msgDesc->full_name()));
+        for (int f = 0; f < msgDesc->field_count(); ++f) {
+            const auto* field = msgDesc->field(f);
+            if (field->cpp_type() == FieldDescriptor::CPPTYPE_MESSAGE && !field->is_repeated())
+                obj->properties.at(toUnicodeString(field->name()).hashCode()).type =
+                    declForFullName(field->message_type()->full_name());
+        }
+        for (int n = 0; n < msgDesc->nested_type_count(); ++n)
+            if (!msgDesc->nested_type(n)->options().map_entry())
+                typeMessageFields(msgDesc->nested_type(n));
+    };
+    for (int i = 0; i < file_desc->message_type_count(); i++)
+        typeMessageFields(file_desc->message_type(i));
 }
 
 
@@ -456,12 +503,39 @@ std::vector<ProtoAdapter::ServiceInfo> ProtoAdapter::addServices(const std::stri
         ServiceInfo info;
         info.name = service->name();
         info.package = file_desc->package();
+        std::string path;
+        if (!m_sourceTree.VirtualFileToDiskFile(importName, &path))
+            path = importName;
+        auto sourceOf = [&](const auto* declaration) {
+            ServiceInfo::Source source { path, 0, commentOn(declaration) };
+            google::protobuf::SourceLocation location;
+            if (declaration->GetSourceLocation(&location))
+                source.line = location.start_line + 1;
+            return source;
+        };
+        info.source = sourceOf(service);
         for (int j = 0; j < service->method_count(); j++) {
             auto* methodDesc = service->method(j);
             ServiceInfo::Method m;
             m.name = methodDesc->name();
+            m.source = sourceOf(methodDesc);
             m.inputTypeFullName = methodDesc->input_type()->full_name();
             m.outputTypeFullName = methodDesc->output_type()->full_name();
+            auto fieldTypes = [](const Descriptor* message) {
+                std::vector<std::string> names;
+                for (int f = 0; f < message->field_count(); ++f) {
+                    const auto* field = message->field(f);
+                    if (field->is_repeated())   // a map field is too
+                        names.push_back("");
+                    else if (field->message_type())
+                        names.push_back(field->message_type()->full_name());
+                    else
+                        names.push_back(field->enum_type() ? field->enum_type()->full_name() : "");
+                }
+                return names;
+            };
+            m.inputFieldTypes = fieldTypes(methodDesc->input_type());
+            m.outputFieldTypes = fieldTypes(methodDesc->output_type());
             m.clientStreaming = methodDesc->client_streaming();
             m.serverStreaming = methodDesc->server_streaming();
             info.methods.push_back(std::move(m));
@@ -487,6 +561,9 @@ std::string ProtoAdapter::generateProtocRequest(const std::string& methodName, c
     ObjectInstance* instance = asObjectInstance(arg);
     generateProtocSubRequest(msg.get(), instance);
 
+    if (!msg->IsInitialized())   // proto2 only
+        throw std::invalid_argument("Required field(s) not set: " + msg->InitializationErrorString());
+
     std::string serialized;
     if(!msg->SerializeToString(&serialized))
         throw std::runtime_error("generateProtocRequest() - Unable to serialize message");
@@ -498,6 +575,7 @@ std::string ProtoAdapter::generateProtocRequest(const std::string& methodName, c
 void ProtoAdapter::generateProtocSubRequest(Message* msg, ObjectInstance* instance)
 {
     auto* desc = msg->GetDescriptor();
+    auto* refl = msg->GetReflection();
 
     for (int i = 0; i < desc->field_count(); i++) {
         auto* field = desc->field(i);
@@ -505,55 +583,71 @@ void ProtoAdapter::generateProtocSubRequest(Message* msg, ObjectInstance* instan
         auto it = instance->findProperty(hash);
         Value v = it ? it->value : Value::nilVal();
 
-        if (field->is_repeated())
-            buildRepeatedReqField(msg, field, v);
-        else
-            buildReqField(msg, field, v);
+        if (field->is_map())
+            setMapField(msg, field, v);
+        else if (field->is_repeated())
+            setRepeatedField(msg, field, v);
+        else if (field->has_presence() && v.isNil())
+            continue;   // not set
+        else {
+            // Setting a second member of a oneof would silently unset the first.
+            if (const auto* oneof = field->real_containing_oneof(); oneof && refl->HasOneof(*msg, oneof))
+                throw std::invalid_argument("Only one of '" + refl->GetOneofFieldDescriptor(*msg, oneof)->name()
+                                            + "' and '" + field->name() + "' can be set (oneof "
+                                            + oneof->name() + " of " + desc->name() + ")");
+            setFieldValue(msg, field, v, /*add=*/false);
+        }
     }
 }
 
-void ProtoAdapter::buildReqField(Message* msg, const FieldDescriptor* field, Value& v)
+void ProtoAdapter::setFieldValue(Message* msg, const FieldDescriptor* field, const Value& v, bool add)
 {
     auto* refl = msg->GetReflection();
     switch(field->cpp_type())
     {
         case FieldDescriptor::CPPTYPE_BOOL:
-            refl->SetBool(msg, field, v.asBool());
+            add ? refl->AddBool(msg, field, v.asBool()) : refl->SetBool(msg, field, v.asBool());
             break;
 
         case FieldDescriptor::CPPTYPE_DOUBLE:
-            refl->SetDouble(msg, field, v.asReal());
+            add ? refl->AddDouble(msg, field, v.asReal()) : refl->SetDouble(msg, field, v.asReal());
             break;
 
         case FieldDescriptor::CPPTYPE_ENUM: {
             int enumValue = v.isEnum() ? static_cast<int>(v.asEnum()) : v.asInt();
-            refl->SetEnumValue(msg, field, enumValue);
+            add ? refl->AddEnumValue(msg, field, enumValue) : refl->SetEnumValue(msg, field, enumValue);
             break;
         }
 
         case FieldDescriptor::CPPTYPE_FLOAT:
-            refl->SetFloat(msg, field, v.asReal());
+            add ? refl->AddFloat(msg, field, v.asReal()) : refl->SetFloat(msg, field, v.asReal());
             break;
 
         case FieldDescriptor::CPPTYPE_INT32:
-            refl->SetInt32(msg, field, v.asInt());
+            add ? refl->AddInt32(msg, field, v.asInt()) : refl->SetInt32(msg, field, v.asInt());
             break;
 
         case FieldDescriptor::CPPTYPE_INT64:
-            refl->SetInt64(msg, field, v.asInt());
+            add ? refl->AddInt64(msg, field, v.asInt()) : refl->SetInt64(msg, field, v.asInt());
             break;
 
         case FieldDescriptor::CPPTYPE_UINT32:
-            refl->SetUInt32(msg, field, v.asInt());
+            add ? refl->AddUInt32(msg, field, v.asInt()) : refl->SetUInt32(msg, field, v.asInt());
             break;
 
         case FieldDescriptor::CPPTYPE_UINT64:
-            refl->SetUInt64(msg, field, v.asInt());
+            add ? refl->AddUInt64(msg, field, v.asInt()) : refl->SetUInt64(msg, field, v.asInt());
             break;
 
-        case FieldDescriptor::CPPTYPE_STRING:
-            refl->SetString(msg, field, toUTF8StdString(asStringObj(v)->s));
+        case FieldDescriptor::CPPTYPE_STRING: {
+            if (v.isNil() && !add)
+                break;   // a string can be nil: left unset
+            if (!isString(v))
+                throw std::invalid_argument("Expected string for field " + field->name());
+            std::string text = toUTF8StdString(asStringObj(v)->s);
+            add ? refl->AddString(msg, field, text) : refl->SetString(msg, field, text);
             break;
+        }
 
         case FieldDescriptor::CPPTYPE_MESSAGE:
         {
@@ -561,79 +655,42 @@ void ProtoAdapter::buildReqField(Message* msg, const FieldDescriptor* field, Val
                 break;
             if (!isObjectInstance(v))
                 throw std::invalid_argument("Expected object instance for message field "+field->name());
-            Message* innerMsg = refl->MutableMessage(msg, field);
+            Message* innerMsg = add ? refl->AddMessage(msg, field) : refl->MutableMessage(msg, field);
             generateProtocSubRequest(innerMsg, asObjectInstance(v));
         }
         break;
 
         default:
-            throw std::runtime_error("Unimplemented/Unsupported data type in buildReqField");
+            throw std::runtime_error("Unsupported data type for field " + field->name());
     }
 }
 
-void ProtoAdapter::buildRepeatedReqField(Message* msg, const FieldDescriptor* field, Value& arg)
+void ProtoAdapter::setRepeatedField(Message* msg, const FieldDescriptor* field, const Value& v)
 {
-    if (!isList(arg))
+    if (!isList(v))
         throw std::invalid_argument("Expected list for repeated field " + field->name());
+    for (const auto& element : asList(v)->getElements())
+        setFieldValue(msg, field, element, /*add=*/true);
+}
 
-    ObjList* list = asList(arg);
-    auto* refl = msg->GetReflection();
-
-    auto values = list->getElements();
-    for (const auto& val : values) {
-        switch(field->cpp_type())
-        {
-            case FieldDescriptor::CPPTYPE_BOOL:
-                refl->AddBool(msg, field, val.asBool());
-                break;
-
-            case FieldDescriptor::CPPTYPE_DOUBLE:
-                refl->AddDouble(msg, field, val.asReal());
-                break;
-
-            case FieldDescriptor::CPPTYPE_ENUM: {
-                int enumValue = val.isEnum() ? static_cast<int>(val.asEnum()) : val.asInt();
-                refl->AddEnumValue(msg, field, enumValue);
-                break;
-            }
-
-            case FieldDescriptor::CPPTYPE_FLOAT:
-                refl->AddFloat(msg, field, val.asReal());
-                break;
-
-            case FieldDescriptor::CPPTYPE_INT32:
-                refl->AddInt32(msg, field, val.asInt());
-                break;
-
-            case FieldDescriptor::CPPTYPE_INT64:
-                refl->AddInt64(msg, field, val.asInt());
-                break;
-
-            case FieldDescriptor::CPPTYPE_UINT32:
-                refl->AddUInt32(msg, field, val.asInt());
-                break;
-
-            case FieldDescriptor::CPPTYPE_UINT64:
-                refl->AddUInt64(msg, field, val.asInt());
-                break;
-
-            case FieldDescriptor::CPPTYPE_STRING:
-                refl->AddString(msg, field, toUTF8StdString(asStringObj(val)->s));
-                break;
-
-            case FieldDescriptor::CPPTYPE_MESSAGE:
-            {
-                if (val.isNil())
-                    break;
-                if (!isObjectInstance(val))
-                    throw std::invalid_argument("Expected object instance for message field "+field->name());
-                Message* innermsg = refl->AddMessage(msg, field);
-                generateProtocSubRequest(innermsg, asObjectInstance(val));
-            }
-            break;
-
-            default:
-                throw std::runtime_error("Unimplemented/Unsupported data type in buildRepeatedReqField");
+void ProtoAdapter::setMapField(Message* msg, const FieldDescriptor* field, const Value& v)
+{
+    if (!isDict(v))
+        throw std::invalid_argument("Expected dict for map field " + field->name());
+    // On the wire, and to reflection, a map is a repeated field of messages
+    // with a key and a value.
+    const FieldDescriptor* keyField = field->message_type()->map_key();
+    const FieldDescriptor* valueField = field->message_type()->map_value();
+    for (const auto& [key, value] : asDict(v)->items()) {
+        if (key.isNil() || value.isNil())
+            throw std::invalid_argument("A map can't hold nil: field " + field->name());
+        Message* entry = msg->GetReflection()->AddMessage(msg, field);
+        try {
+            setFieldValue(entry, keyField, key, /*add=*/false);
+            setFieldValue(entry, valueField, value, /*add=*/false);
+        } catch (const std::invalid_argument& e) {
+            // The entry's own fields are just "key" and "value".
+            throw std::invalid_argument("In map field " + field->name() + ": " + e.what());
         }
     }
 }
@@ -686,200 +743,112 @@ void ProtoAdapter::generateSubResponse(const Message& msg, ObjectInstance* insta
         int32_t hash = toUnicodeString(field->name()).hashCode();
         auto& slot = instance->propertySlot(hash);
 
-        if (field->is_repeated())
-            buildRepeatedRespField(msg, field, slot);
+        if (field->is_map())
+            slot.assign(mapFieldValue(msg, field));
+        else if (field->is_repeated()) {
+            Value list = Value::listVal();
+            for (int n = 0; n < refl->FieldSize(msg, field); n++)
+                asList(list)->append(fieldValue(msg, field, n));
+            slot.assign(list);
+        }
+        // A field that the sender didn't set is nil, as it is in a message
+        // built here, if the protocol can tell.  So the member of a oneof that
+        // is set is the one that isn't nil.
+        else if (field->has_presence() && !refl->HasField(msg, field))
+            slot.assign(Value::nilVal());
         else
-            buildRespField(msg, field, slot);
+            slot.assign(fieldValue(msg, field));
     }
 }
 
 
-void ProtoAdapter::buildRespField(const Message& msg, const FieldDescriptor* field, VariablesMap::MonitoredValue& roxField)
+Value ProtoAdapter::fieldValue(const Message& msg, const FieldDescriptor* field, int index)
 {
     auto* refl = msg.GetReflection();
 
     switch (field->cpp_type())
     {
         case FieldDescriptor::CPPTYPE_INT32:
-            roxField.assign(Value::intVal(refl->GetInt32(msg, field)));
-            break;
+            return Value::intVal(index < 0 ? refl->GetInt32(msg, field) : refl->GetRepeatedInt32(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_INT64:
-            roxField.assign(Value::intVal(refl->GetInt64(msg, field)));
-            break;
-
-        case FieldDescriptor::CPPTYPE_UINT64:
-        {
-            uint64_t raw = refl->GetUInt64(msg, field);
-            roxField.assign(Value::intVal(static_cast<int64_t>(raw)));
-        }
-            break;
+            return Value::intVal(index < 0 ? refl->GetInt64(msg, field) : refl->GetRepeatedInt64(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_UINT32:
-            roxField.assign(Value::intVal(static_cast<int64_t>(refl->GetUInt32(msg, field))));
-            break;
+            return Value::intVal(static_cast<int64_t>(
+                index < 0 ? refl->GetUInt32(msg, field) : refl->GetRepeatedUInt32(msg, field, index)));
+
+        case FieldDescriptor::CPPTYPE_UINT64:
+            return Value::intVal(static_cast<int64_t>(
+                index < 0 ? refl->GetUInt64(msg, field) : refl->GetRepeatedUInt64(msg, field, index)));
 
         case FieldDescriptor::CPPTYPE_DOUBLE:
-            roxField.assign(Value::realVal(refl->GetDouble(msg, field)));
-            break;
+            return Value::realVal(index < 0 ? refl->GetDouble(msg, field) : refl->GetRepeatedDouble(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_FLOAT:
-            roxField.assign(Value::realVal(refl->GetFloat(msg, field)));
-            break;
+            return Value::realVal(index < 0 ? refl->GetFloat(msg, field) : refl->GetRepeatedFloat(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_BOOL:
-            roxField.assign(Value::boolVal(refl->GetBool(msg, field)));
-            break;
+            return Value::boolVal(index < 0 ? refl->GetBool(msg, field) : refl->GetRepeatedBool(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_ENUM:
-        {
-            int enumNumber = refl->GetEnumValue(msg, field);
-            roxField.assign(enumValueFromNumber(field->enum_type(), enumNumber));
-        }
-        break;
+            return enumValueFromNumber(field->enum_type(),
+                index < 0 ? refl->GetEnumValue(msg, field) : refl->GetRepeatedEnumValue(msg, field, index));
 
         case FieldDescriptor::CPPTYPE_STRING:
-            roxField.assign(Value::stringVal(toUnicodeString(refl->GetString(msg, field))));
-            break;
+            return Value::stringVal(toUnicodeString(
+                index < 0 ? refl->GetString(msg, field) : refl->GetRepeatedString(msg, field, index)));
 
         case FieldDescriptor::CPPTYPE_MESSAGE:
         {
-            // A message field that the sender didn't set is nil, as it is in
-            // a message built here.  So the member of a oneof that is set is
-            // the one that isn't nil.
-            if (!refl->HasField(msg, field)) {
-                roxField.assign(Value::nilVal());
-                break;
-            }
             Value declVal = declForFullName(field->message_type()->full_name());
             if (declVal.isNil()) {
                 VM::emitDiagnostic(
                     "DEBUG: declForFullName returned nil for: " +
                         field->message_type()->full_name(),
                     OutputSeverity::Debug, "grpc.response");
-                roxField.assign(Value::nilVal());
-                break;
+                return Value::nilVal();
             }
-
             Value instVal = Value::objectInstanceVal(declVal);
-            generateSubResponse(refl->GetMessage(msg, field), asObjectInstance(instVal));
-            roxField.assign(instVal);
+            generateSubResponse(index < 0 ? refl->GetMessage(msg, field) : refl->GetRepeatedMessage(msg, field, index),
+                                asObjectInstance(instVal));
+            return instVal;
         }
-        break;
 
         default:
-        {
             VM::emitDiagnostic("Undefined message type for field " + field->name(),
                                OutputSeverity::Error, "grpc.response");
-            roxField.assign(Value::nilVal());
-        }
-        break;
+            return Value::nilVal();
     }
 }
 
-void ProtoAdapter::buildRepeatedRespField(const Message& msg, const FieldDescriptor* field, VariablesMap::MonitoredValue& objField)
+Value ProtoAdapter::mapFieldValue(const Message& msg, const FieldDescriptor* field)
 {
     auto* refl = msg.GetReflection();
-    Value listVal = Value::listVal();
-    ObjList* list = asList(listVal);
+    const FieldDescriptor* keyField = field->message_type()->map_key();
+    const FieldDescriptor* valueField = field->message_type()->map_value();
 
-    switch (field->cpp_type())
-    {
-        case FieldDescriptor::CPPTYPE_INT32:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::intVal(refl->GetRepeatedInt32(msg, field, i)));
+    // A map has no order, and protobuf's varies from run to run.
+    std::vector<const Message*> entries;
+    for (int i = 0; i < refl->FieldSize(msg, field); i++)
+        entries.push_back(&refl->GetRepeatedMessage(msg, field, i));
+    std::sort(entries.begin(), entries.end(), [&](const Message* a, const Message* b) {
+        auto* r = a->GetReflection();
+        switch (keyField->cpp_type()) {
+            case FieldDescriptor::CPPTYPE_STRING: return r->GetString(*a, keyField) < r->GetString(*b, keyField);
+            case FieldDescriptor::CPPTYPE_BOOL:   return r->GetBool(*a, keyField) < r->GetBool(*b, keyField);
+            case FieldDescriptor::CPPTYPE_INT32:  return r->GetInt32(*a, keyField) < r->GetInt32(*b, keyField);
+            case FieldDescriptor::CPPTYPE_INT64:  return r->GetInt64(*a, keyField) < r->GetInt64(*b, keyField);
+            case FieldDescriptor::CPPTYPE_UINT32: return r->GetUInt32(*a, keyField) < r->GetUInt32(*b, keyField);
+            case FieldDescriptor::CPPTYPE_UINT64: return r->GetUInt64(*a, keyField) < r->GetUInt64(*b, keyField);
+            default:                              return false;   // not a key type
         }
-        break;
+    });
 
-        case FieldDescriptor::CPPTYPE_INT64:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::intVal(refl->GetRepeatedInt64(msg, field, i)));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_UINT32:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::intVal(static_cast<int64_t>(refl->GetRepeatedUInt32(msg, field, i))));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_UINT64:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++) {
-                uint64_t raw = refl->GetRepeatedUInt64(msg, field, i);
-                list->append(Value::intVal(static_cast<int64_t>(raw)));
-            }
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_BOOL:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::boolVal(refl->GetRepeatedBool(msg, field, i)));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_ENUM:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++) {
-                int enumNumber = refl->GetRepeatedEnumValue(msg, field, i);
-                list->append(enumValueFromNumber(field->enum_type(), enumNumber));
-            }
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_FLOAT:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::realVal(refl->GetRepeatedFloat(msg, field, i)));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_DOUBLE:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::realVal(refl->GetRepeatedDouble(msg, field, i)));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_STRING:
-        {
-            for (int i = 0; i < refl->FieldSize(msg, field); i++)
-                list->append(Value::stringVal(toUnicodeString(refl->GetRepeatedString(msg, field, i))));
-        }
-        break;
-
-        case FieldDescriptor::CPPTYPE_MESSAGE:
-        {
-            Value declVal = declForFullName(field->message_type()->full_name());
-            if (declVal.isNil()) {
-                objField.assign(Value::nilVal());
-                return;
-            }
-
-            for (int i = 0; i < refl->FieldSize(msg, field); i++) {
-                Value instVal = Value::objectInstanceVal(declVal);
-                generateSubResponse(refl->GetRepeatedMessage(msg, field, i), asObjectInstance(instVal));
-                list->append(instVal);
-            }
-        }
-        break;
-
-        default:
-        {
-            VM::emitDiagnostic(
-                "Undefined message type " + std::to_string(field->cpp_type()) +
-                    " for repeated field " + field->name(),
-                OutputSeverity::Error, "grpc.response");
-            list->append(Value::nilVal());
-        }
-        break;
-    }
-
-    objField.assign(listVal);
+    Value dict = Value::dictVal();
+    for (const Message* entry : entries)
+        asDict(dict)->store(fieldValue(*entry, keyField), fieldValue(*entry, valueField));
+    return dict;
 }
 
 ObjObjectType* ProtoAdapter::enumTypeFromDescriptor(const EnumDescriptor* enumDesc) const
@@ -945,6 +914,18 @@ Value ProtoAdapter::declForFullName(const std::string& fullName) const
 }
 
 
+std::string ProtoAdapter::nameInPackage(const std::string& fullName) const
+{
+    std::lock_guard<std::recursive_mutex> lk(m_mutex);
+    const FileDescriptor* file = nullptr;
+    if (const auto* message = m_pool->FindMessageTypeByName(fullName))
+        file = message->file();
+    else if (const auto* enumeration = m_pool->FindEnumTypeByName(fullName))
+        file = enumeration->file();
+    return file && !file->package().empty() ? fullName.substr(file->package().size() + 1) : fullName;
+}
+
+
 void ProtoAdapter::logError(const std::string& errormsg) const
 {
     VM::emitDiagnostic(errormsg, OutputSeverity::Error, "grpc");
@@ -962,6 +943,7 @@ void ProtoAdapter::clearDecls()
     m_declByFullName->clear();
     m_declByShortName->clear();
     m_filesWithServices.clear();
+    m_filesWithTypes.clear();
 }
 
 #endif // ROXAL_ENABLE_GRPC

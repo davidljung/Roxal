@@ -1,0 +1,31 @@
+
+// A constructor call with one dict argument builds the object from the dict's
+// entries.  With the argument named, the dict is that property's value (or
+// that init parameter's), like any other.
+type Plain object:
+    var d :dict = {}
+    var n :int = 0
+
+var whole = Plain({ 'd': { 'b': 1 }, 'n': 4 })
+print(whole.d)
+print(whole.n)
+
+var one = Plain(d={ 'a': 1, 'n': 9 })
+print(one.d)
+print(one.n)
+
+var both = Plain(d={ 'a': 1 }, n=2)
+print(both.d)
+print(both.n)
+
+type WithInit object:
+    var kept :dict = {}
+    var tag :string = ''
+
+    proc init(options :dict, tag :string = 'init'):
+        this.kept = options
+        this.tag = tag
+
+var w = WithInit(options={ 'x': 1 })
+print(w.kept)
+print(w.tag)

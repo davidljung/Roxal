@@ -1,0 +1,11 @@
+func(p :Point, c :Color, s :Shape, xs :list)→Point
+func(p :Point.Part)→Point.Part
+func(p :Point)→[Point, Color, int]
+func(x :Later)→Later
+func(k :real)→Point
+p Point
+c Color
+s Shape
+xs list
+["Point"]
+["Point", "Color", "int"]

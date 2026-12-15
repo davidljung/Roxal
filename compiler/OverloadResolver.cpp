@@ -1,5 +1,6 @@
 #include <compiler/OverloadResolver.h>
 
+#include <compiler/Introspection.h>
 #include <compiler/Object.h>
 #include <core/AST.h>
 
@@ -253,40 +254,6 @@ static ObjObjectType* declaredTypeOf(const Value& v)
     return nullptr;
 }
 
-static ObjObjectType* asNamedType(const Value& v)
-{
-    return (isObjectType(v) || isEnumType(v)) ? static_cast<ObjObjectType*>(v.asObj()) : nullptr;
-}
-
-// The type that `name` (`T`, `mod.T` or `Outer.T`) has in the module where
-// `function` is declared; null when it isn't a name of that module.
-static ObjObjectType* resolveTypeName(ObjFunction* function, const ustring& name)
-{
-    Value found = function ? function->moduleType.strongRef() : Value::nilVal();
-    int32_t start = 0;
-    while (start <= name.length()) {
-        int32_t dot = name.indexOf(ustring("."), start);
-        int32_t end = dot < 0 ? name.length() : dot;
-        ustring part(name.tempSubString(start, end - start));
-        if (isModuleType(found)) {
-            auto var = asModuleType(found)->vars.load(part);
-            if (!var.has_value())
-                return nullptr;
-            found = var.value();
-        }
-        else if (auto* outer = asNamedType(found)) {
-            auto it = outer->nestedTypes.find(part.hashCode());
-            if (it == outer->nestedTypes.end())
-                return nullptr;
-            found = it->second.type;
-        }
-        else
-            return nullptr;
-        start = end + 1;
-    }
-    return asNamedType(found);
-}
-
 // The fewest steps from `t` up to a type satisfying `isTarget`, or -1.
 template<typename Pred>
 static int64_t stepsUpTo(ObjObjectType* t, const Pred& isTarget)
@@ -372,7 +339,7 @@ static ArgMatch matchValue(const type::Type& param, ObjFunction* function, const
         if (!param.obj.has_value())
             return ArgMatch{ isObjectOrActor(argType->builtin) ? ArgRank::Exact : ArgRank::Incompatible };
         const ustring& name = param.obj->name;
-        ObjObjectType* target = resolveTypeName(function, name);
+        ObjObjectType* target = resolveDeclaredType(function, name);
 
         if (actual) {
             int64_t steps = target ? stepsUpTo(actual, [&](ObjObjectType* t) { return t == target; }) : -1;

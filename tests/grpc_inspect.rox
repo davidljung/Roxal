@@ -1,0 +1,42 @@
+
+// inspect on a gRPC service: each RPC's signature has a parameter for each
+// field of the request message, then `request` to give a whole one.  All are
+// optional, and typed as the proto says.
+import roxal_examples.*
+import inspect
+
+proc show(sigs):
+    print(len(sigs))
+    for s in sigs:
+        print("{s.name} -> {s.return_types} is_proc={s.is_proc}")
+        for p in s.params:
+            print("  {p.name} :{p.param_type} has_default={p.has_default} accepts_nil={p.accepts_nil}")
+
+var svc = EverythingService()
+show(inspect.signatures(svc.Echo))
+show(inspect.signatures(svc.Ping))       // an empty message gives nothing
+show(inspect.signatures(svc.Status))     // a message with one field gives the field
+show(inspect.signatures(svc.Presence))
+show(inspect.signatures(svc.ServerStream))
+show(inspect.signatures(svc.ClientStream))
+
+// A type can be reflected on in turn
+var request = inspect.signatures(svc.Echo)[0].params[1].type_value
+for m in inspect.members(request):
+    print("{m.name} :{m.declared_type}")
+for m in inspect.members(Everything.Detail):
+    print("{m.kind} {m.name} :{m.declared_type}")
+
+// The service's type itself, without an instance.  What the proto says besides
+// the signature is in @grpc.
+for m in inspect.members(EverythingService):
+    print("{m.kind} {m.name}")
+    for s in m.signatures:
+        if s.has('grpc'):
+            print("  {s.annotation('grpc').named}")
+
+// Creating a service needs nothing either
+for m in inspect.members(EverythingService):
+    if m.name == 'init':
+        for p in m.signatures[0].params:
+            print("{p.name} :{p.param_type} has_default={p.has_default}")

@@ -725,6 +725,43 @@ this signature isn't satisfied).
   refactor could route via a fresh BoundMethod per call.
 
 
+## Describing values and types (Introspection)
+
+`compiler/Introspection.{h,cpp}` is the one description of what a callable or a
+type declares. `help()`, the `inspect` module, REPL completion and the debugger
+are built on it, so they agree.
+
+* `signaturesOf(value)` -- a `CallableSignature` per overload: the function type
+  plus, when there is one, the `ObjFunction` (name, doc, annotations, line). A
+  bare native has only the type; a native that declares none yields nothing.
+* `membersOf(type)` -- public fields, consts, methods, nested types and enum
+  values, inherited ones included. `OpCode::Extend` copies properties and
+  nested types into the subtype but not methods, so those are collected up the
+  parent chain. A property with accessors is compiled to `__get_`/`__set_`
+  methods and a private `_<name>` property; it is reported as the field it is.
+* `resolveDeclaredType(function, name)` -- the type a name in `function`'s
+  signature means, looked up in its own type and then its module. Overload
+  resolution uses it too.
+
+Types made at run time from a schema (the grpc module's, from `.proto` files)
+fill in what Roxal declarations have no way to say yet:
+
+* `acceptsNil`, on an `ObjObjectType::Property` and on a native function's
+  `ParamType` -- nil is allowed besides the declared type, for a proto field
+  whose being unset differs from its default. `Property::convert()`, which all
+  assignment to declared properties goes through, applies it.
+* `ObjObjectType::doc` and `memberDocs` (properties and enum labels).
+
+An actor's native method gets its arguments as the caller gave them:
+`Thread::act()` doesn't convert them to the declared parameter types, or supply
+those left off at the end. So the types on an RPC method only describe it, and
+the method converts each argument with its field's `Property::convert()`.
+
+The structs hold `Value`s without rooting them: a caller that re-enters the
+interpreter while using them (`inspect` does, to evaluate annotation arguments)
+needs a `GCNoParkScope`.
+
+
 ## Multiple return values
 
 `func f(...) -> [T0, .., TN-1]` declares N return values, as distinct from

@@ -2060,14 +2060,26 @@ print(reply.payload.text)
 | `enum`                            | Roxal `enum` type             |
 | `message Foo`                     | object type `Foo`             |
 | `repeated T`                      | `list` of the mapped `T` type |
+| `map<K, V>`                       | `dict` of the mapped types    |
 
 Nested messages become nested Roxal object types, so you can treat them like any other object—read or assign fields, pass them to functions, or store them in collections.
 
 A message or enum declared inside a proto message is a nested type of that message's type: `Outer.Inner(...)`, `Outer.Kind.KIND_A`. It is known only through its parent, so two messages can each declare a `Status`.
 
-A message-valued field that isn't set is `nil`, both in a message you build and in a response. A set message with nothing in it is an object, not `nil`. So of the members of a `oneof`, the one that is set is the one that isn't `nil` (for message-valued members; a scalar member has its default value when unset).
+A field that isn't set is `nil`, both in a message you build and in a response, if protobuf records whether it is set: that is a message-valued field, one declared `optional`, and a member of a `oneof`. Any other field can't be told apart from one set to its default, so it has its default (`0`, `''`, `[]`, ...) and can't be `nil`.
+
+```php
+// optional int32 limit = 1;
+var req = SearchRequest()     // req.limit is nil: the server sees that it isn't set
+req.limit = 0                 // the server sees that it is set, to 0
+req.limit = nil               // not set again
+```
+
+So check an `optional` number from a response before doing arithmetic with it. A set message with nothing in it is an object, not `nil`. Of the members of a `oneof`, the one that is set is the one that isn't `nil`; sending a message with two of them set is an error.
 
 Proto enums are emitted as real Roxal enum types, so you can refer to labels such as `Color.COLOR_RED` directly, compare them, or pass them wherever an enum is expected.
+
+The comments in a `.proto` file become docs, shown by `help()` and given as `doc` by the `inspect` module: those on messages, enums, services, fields, enum values and RPCs. A declaration's doc is the comment directly above it or, if there is none, the one after it.
 
 ### Services as actors
 
@@ -2077,7 +2089,7 @@ Each proto `service` is emitted as a Roxal actor type. Actor instances expose:
   * The `metadata` option is a dict of strings sent with every call of the service, unary or streaming, as gRPC metadata: `SomeService(addr, {'metadata': {'authorization': "Bearer {token}"}})`. Keys are case-insensitive. A key or value that gRPC wouldn't accept is refused when the service is created.
 * One method per RPC. Invoking `svc.SomeRpc(req)` queues the call on the actor thread and returns a future that resolves to the RPC response. If the gRPC status is not `OK`, the future raises a Roxal `RuntimeException` -- an `UnavailableError` when the server is unreachable or overloaded (`UNAVAILABLE`) or the call ran past its deadline (`DEADLINE_EXCEEDED`), a `ProgramException` for application-level status codes -- whose `detail` dict captures the gRPC status code/name/message.
 
-RPC methods accept flattened parameters that mirror the request message fields, plus an optional `request` parameter. All of the field parameters default to `nil`, so you can call an RPC with only the fields you care about:
+An RPC method has a parameter for each field of the request message, in order, and then `request`. All are optional, so you can call an RPC with only the fields you care about; the others keep the message's defaults:
 
 ```php
 var svc = EverythingService()
@@ -2087,9 +2099,19 @@ var req = EchoRequest(payload=Everything())
 resp = svc.Echo(request=req)
 ```
 
-If `request` is provided, the per-field parameters are ignored. Under the hood the method constructs a fresh request instance, populates the fields you specified, and sends it across gRPC. Because services and messages live in the proto package module, you can import and use them just like any other Roxal code.
+If `request` is provided, the per-field parameters are ignored. A request object given as the only positional argument, `svc.Echo(req)`, is taken as `request` too. Each argument is converted to its field's type, and one that can't be is an error, raised where the call's result is used. A signal passed to an RPC that doesn't stream its requests gives its current value. Under the hood the method constructs a fresh request instance, populates the fields you specified, and sends it across gRPC. Because services and messages live in the proto package module, you can import and use them just like any other Roxal code.
 
 Responses are flattened in the opposite direction when possible: if the RPC's response message has exactly one field, the future resolves to the field value instead of the wrapper object. If the response message is empty (has no fields) the future resolves to `nil`, allowing callers to `wait` on the RPC even though there is no payload. Responses with multiple fields continue to return the full response object.
+
+An RPC method's signature has the types of its parameters and what it returns, so `help()` and the `inspect` module can describe a service without calling it, or creating one (see `inspect.members`). What else the `.proto` says is in the signature's `@grpc` annotation: `service`, `method`, `request` and `response` (full names, as strings), `client_streaming` and `server_streaming`.
+
+```php
+import inspect
+for m in inspect.members(EverythingService):
+  for s in m.signatures:
+    if s.has('grpc') and s.annotation('grpc').arg('server_streaming'):
+      print(s.name)          // ServerStream, BiStream
+```
 
 ### Streaming RPCs
 
@@ -2134,7 +2156,7 @@ var response = wait(for=responseFuture)
 print("Sum: " + response.value)
 ```
 
-When any RPC parameter is a signal, the call becomes a streaming RPC. Each `.set()` on the input signal sends a new request message. Calling `.stop()` on all input signals closes the client side of the stream.
+Each `.set()` on the input signal sends a new request message. Calling `.stop()` on all input signals closes the client side of the stream.
 
 **Bidirectional streaming**:
 
@@ -3008,11 +3030,42 @@ references: reading `.value`/`.name` is always safe and dropping them never
 tears down network parts.
 
 Runtime reflection is the third surface, over *live objects* rather than source
-text: `inspect.members(module)` lists a module's members as `Member` objects
-(`name`, `value`, `kind`, `annotations`), `inspect.signatures(callable)` returns
-one `Signature` per overload (parameters, return types, `annotations`), and
-`inspect.call(callable, args, named)` calls something with an argument list only
-known at runtime. `inspect.calling_module()` gets the caller's own module.
+text:
+
+* `inspect.members(target)` lists the members of a module, or of a type, as
+  `Member` objects (`name`, `kind`, `value`, `signatures`, `doc`,
+  `annotations`).
+* `inspect.signatures(callable)` returns one `Signature` per overload
+  (parameters, return types, `doc`, `annotations`) -- for a native function or
+  method too, such as a gRPC service's method, as long as it declares a
+  signature.
+* `inspect.call(callable, args, named)` calls something with an argument list
+  only known at runtime.
+* `inspect.calling_module()` gets the caller's own module.
+
+Reflecting on a type needs no instance. `inspect.members(T)` accepts an object,
+actor, interface or enum type, and gives its public members with those it
+inherits. A builtin type such as `int` has none.
+
+| `kind` | Member | `value` |
+|--------|--------|---------|
+| `field` | a property, also one with accessors; `accepts_nil` if `nil` can be assigned to it | its initial value; `nil` if `read_only` (it has only a getter) |
+| `const` | a `const` member | the value |
+| `func`, `proc` | a method, with a `Signature` per overload in `signatures` | `nil`: a method has no value without an object |
+| `type` | a nested type | the type |
+| `enum_value` | a label of an enum | the enum value |
+
+A field or const gives its declared type as a string, `declared_type`, and as a
+value, `type_value`; so do parameters (`param_type`, `type_value`) and return
+types (`return_types`, `return_type_values`). The value is what to recurse with:
+
+```php
+for field in inspect.members(Order):
+    print("{field.name} :{field.declared_type}")
+    if field.type_value != nil:
+        for inner in inspect.members(field.type_value):   // empty for int, string, ...
+            print("  {inner.name} :{inner.declared_type}")
+```
 
 Annotations are reported for *every* kind of member, not just callables: a
 module-level `var`, `const` or `type` keeps its annotations at runtime and

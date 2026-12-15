@@ -1,0 +1,59 @@
+
+// How the arguments of an RPC become its request.  The server's Presence
+// replies with the names of the fields it sees as set, and with the message.
+import roxal_examples.*
+
+var svc = EverythingService("__GRPC_TEST_ADDR__", { 'timeout_ms': 2000 })
+
+proc show(reply):
+    wait(for=reply)
+    var r = reply.echo
+    print("[{reply.given}] limit={r.limit} ratio={r.ratio} on={r.on} note={r.note} color={r.color}")
+
+// In the order of the fields, by name, or both
+show(svc.Presence(5, 2.5))
+show(svc.Presence(limit=5, ratio=2.5))
+show(svc.Presence(5, ratio=2.5))
+show(svc.Presence(nil, 2.5, note='n'))
+
+// A whole request, by name or alone
+show(svc.Presence(request=PresenceRequest(limit=1)))
+show(svc.Presence(PresenceRequest(limit=2)))
+
+// Each is converted to its field's type
+show(svc.Presence(limit=7.0, ratio=1, color='COLOR_RED'))
+
+// Another call's result
+type Source actor:
+    func limit() -> int:
+        return 9
+    func nested():
+        return Nested(note='from an actor')
+    func bad():
+        raise "no limit"
+var source = Source()
+show(svc.Presence(limit=source.limit()))
+var nested = svc.Presence(nested=source.nested())
+wait(for=nested)
+print(nested.echo.nested.note)
+print(svc.Status(message=svc.Status(message='in')))
+
+// A signal's current value, for an RPC that doesn't stream its requests
+var level = signal(0, 3)
+show(svc.Presence(limit=level))
+
+// What is wrong is raised where the result is waited for
+proc attempt(what, reply):
+    try:
+        wait(for=reply)
+        print("{what}: no error")
+    except e:
+        print("{what}: {e}")
+attempt('request type', svc.Presence(request=Nested()))
+attempt('message type', svc.Presence(nested=Everything()))
+attempt('enum label', svc.Presence(color='COLOR_PINK'))
+attempt('argument', svc.Presence(limit=source.bad()))
+
+// The service still works.  How it connects isn't the script's business.
+show(svc.Presence(limit=1))
+print(svc.__addr)

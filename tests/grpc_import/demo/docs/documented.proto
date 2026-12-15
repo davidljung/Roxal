@@ -1,0 +1,42 @@
+// Fixture for the grpc_import_docs test.  This comment belongs to no declaration.
+syntax = "proto3";
+
+package demo.docs;
+
+// How a lamp is lit.
+//
+//   Indented text keeps its indent.
+enum Light {
+    LIGHT_OFF = 0;    // not lit
+    // lit, at the level set
+    LIGHT_ON = 1;
+    LIGHT_AUTO = 2;
+}
+
+/* A lamp,
+ * described in a block comment. */
+message Lamp {
+    // Where it is.
+    message Place {
+        string room = 1;
+    }
+    string name = 1;  // unique in the house
+    // 0 to 1
+    optional double level = 2;  // not this comment, as there is one above
+    Light light = 3;
+    Place place = 4;
+}
+
+message Plain {
+    int32 n = 1;
+}
+
+// Controls the lamps.
+service LampService {
+    // Set a lamp, and give it as it was before.
+    rpc Set(Lamp) returns (Lamp);
+
+    rpc Get(Plain) returns (Lamp);
+
+    rpc Watch(Plain) returns (stream Lamp);  // each change
+}

@@ -1,0 +1,20 @@
+// The result of another actor's method is awaited where it is assigned to a
+// variable or property declared with an object type.
+type Point object:
+    var x :int = 3
+
+type Maker actor:
+    func make() -> Point:
+        wait(ms=20)
+        return Point()
+
+var m = Maker()
+var p :Point = m.make()
+print(typeof(p))
+
+type Holder object:
+    var at :Point
+
+var h = Holder()
+h.at = m.make()
+print(typeof(h.at))

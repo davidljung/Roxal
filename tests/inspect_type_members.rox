@@ -1,0 +1,106 @@
+// inspect.members() on a type: its public fields, consts, methods, nested
+// types and enum values, with those it inherits, without an instance.
+import inspect
+
+type Color enum:
+    Red
+    Blue = 7
+    Green = 5
+
+type Base object:
+    var items = [1, 2]
+    var untyped
+    func shown() -> int:
+        """hidden by Thing's"""
+        return 1
+    proc inherited(n :int = 3):
+        """does little"""
+        print(n)
+
+@test
+type Thing object extends Base:
+    const LIMIT :int = 4
+    var size :real = 1.5
+    var colour :Color = Color.Green
+    var at :Thing
+    private var secret :int = 1
+    type Part object:
+        var id :int
+    @slow(2)
+    func shown(a :int) -> Part:
+        """by number"""
+        return nil
+    func shown(a :string) -> Thing:
+        return this
+    var doubled :int = 8:
+        get:
+            return _doubled * 2
+        set:
+            _doubled = value
+    var count :int:
+        get:
+            return 3
+    private func inner():
+        return 1
+
+type Shape interface:
+    var name :string
+    var corner :Base:
+        get
+    func area() -> real
+
+type Worker actor:
+    private var jobs :list = []
+    func run(job :string) -> bool:
+        return true
+
+proc show(t):
+    print(t)
+    for m in inspect.members(t):
+        var line = "  {m.kind} {m.name}"
+        if m.declared_type != nil:
+            line = line + " :{m.declared_type} ({m.type_value})"
+        if m.kind != 'type':
+            line = line + " = {m.value}"
+        if m.doc != '':
+            line = line + " '{m.doc}'"
+        if m.kind == 'field' and m.read_only:
+            line = line + " read-only"
+        print(line)
+        for s in m.signatures:
+            var params = []
+            for p in s.params:
+                params.append([p.name, p.type_value])
+            print("    {params} -> {s.return_types} {s.return_type_values} '{s.doc}'")
+        for a in m.annotations:
+            if a.name != 'doc':
+                print("    @{a.name} {a.args}")
+
+show(Thing)
+show(Color)
+show(Shape)
+show(Worker)
+
+// recurse from a field into its type
+for m in inspect.members(Thing):
+    if m.name == 'colour':
+        print(len(inspect.members(m.type_value)))
+    if m.name == 'items':
+        m.value.append(3)
+print(Thing().items)
+
+// a module's callables have signatures and docs too
+for m in inspect.members(inspect.calling_module()):
+    if m.name == 'show':
+        print(m.signatures[0].param_names())
+
+print(inspect.members(int))
+for wrong in [Thing(), 5]:
+    try:
+        print(inspect.members(wrong))
+    except e:
+        print(e)
+
+print(help(Thing))
+print(help(Color))
+print(help(Thing().shown))

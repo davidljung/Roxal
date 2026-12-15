@@ -1,0 +1,22 @@
+// Fixture for the grpc_import_packages test.
+syntax = "proto3";
+
+package demo.one;
+
+import "demo/common/common.proto";
+
+message Entry {
+    demo.common.Stamp stamp = 1;
+    demo.common.Mode mode = 2;
+    Entry next = 3;      // a message's own type
+    Later later = 4;     // one declared after it
+}
+
+message Later {
+    int32 n = 1;
+}
+
+service OneService {
+    rpc Get(demo.common.Stamp) returns (Entry);
+    rpc GetStamp(Later) returns (demo.common.Stamp);
+}

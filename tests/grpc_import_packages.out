@@ -1,0 +1,28 @@
+1
+2
+3
+true
+MODE_ON
+mine
+<type object Entry>
+  stamp :Stamp
+  mode :Mode
+  next :Entry
+  later :Later
+<type actor OneService>
+  Get micros :int
+  Get zone :Stamp.Zone
+  Get request :Stamp
+  Get -> ["Entry"]
+  GetStamp n :int
+  GetStamp request :Later
+  GetStamp -> ["Stamp"]
+<type actor TwoService>
+  Set mode :demo.common.Mode
+  Set own_mode :Mode
+  Set stamp :Stamp
+  Set request :Setting
+  Set -> ["string"]
+true
+true
+11

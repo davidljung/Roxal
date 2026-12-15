@@ -612,6 +612,10 @@ public:
     // @return false if resolving raised a Roxal exception (handled or not).
     bool resolveFuture();
 
+    // @brief the same, but an exception that the future resolved to is left as
+    // the value instead of being raised.
+    void awaitFuture();
+
     /// @brief Non-blocking future resolution attempt.  If this Value wraps a
     /// future that is already ready, resolve it in-place and return Resolved.
     /// If not ready, register the current thread as a waiter and return Pending.
@@ -695,6 +699,12 @@ struct SnapshotToken {
 //  (e.g. false:bool. 0:int, 0,0:real, '':string, []:list, {}:dict, nil:object etc )
 Value defaultValue(ValueType t);
 
+
+// Map BuiltinType to ValueType for automatic type conversion at call sites.
+// Returns nullopt for types that don't support automatic conversion (e.g.
+// Object, Actor — these are user-defined types where toType() doesn't apply).
+std::optional<ValueType> builtinToValueType(type::BuiltinType bt);
+type::BuiltinType valueTypeToBuiltin(ValueType t);
 
 Value toType(ValueType t, Value v, bool strict=true);
 

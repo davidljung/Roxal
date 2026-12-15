@@ -43,16 +43,19 @@ public:
 private:
     void ensureConnector();
     Value getOrCreateModule(const std::string& name);
-    void registerGeneratedTypes(Value moduleVal, const std::vector<Value>& types);
+    void registerGeneratedTypes(Value moduleVal, const ProtoAdapter::FileTypes& types);
+    // How a signature of a service in `module` writes a type: that of a message's
+    // property, whose full name in the proto files is `fullName` if it isn't a
+    // builtin type.  Null for no type.
+    ptr<type::Type> signatureType(ObjModuleType* module, const Value& propertyType, const std::string& fullName) const;
     void registerServices(Value moduleVal, const std::vector<ProtoAdapter::ServiceInfo>& services);
     Value makeServiceType(const std::string& serviceName);
-    void addNativeMethod(ObjObjectType* type,
-                         const std::string& name,
-                         NativeFn fn,
-                         size_t paramCount = 0,
-                         const std::vector<std::optional<type::Type::FuncType::ParamType>>& params = {},
-                         const std::vector<ptr<type::Type>>& returnTypes = {},
-                         const std::vector<Value>& defaultValues = {});
+    ObjFunction* addNativeMethod(ObjObjectType* type,
+                                 const std::string& name,
+                                 NativeFn fn,
+                                 const std::vector<std::optional<type::Type::FuncType::ParamType>>& params = {},
+                                 const std::vector<ptr<type::Type>>& returnTypes = {},
+                                 const std::vector<Value>& defaultValues = {});
 
     PersistentRoot<Value> moduleTypeValue; // ObjModuleType*
     std::string targetAddress;

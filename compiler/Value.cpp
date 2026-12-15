@@ -1320,7 +1320,7 @@ Value Value::mutableRef() const
     return v;
 }
 
-static type::BuiltinType valueTypeToBuiltin(ValueType t)
+type::BuiltinType roxal::valueTypeToBuiltin(ValueType t)
 {
     using namespace type;
     switch (t) {
@@ -1611,6 +1611,17 @@ bool Value::resolveFuture()
 {
     if (!isFuture(*this))
         return true;
+    awaitFuture();
+    if (!isException(*this))
+        return true;
+    VM::instance().raiseException(*this);
+    return false;
+}
+
+void Value::awaitFuture()
+{
+    if (!isFuture(*this))
+        return;
 
     ObjFuture* fut = asFuture(*this);
     auto& vm { VM::instance() };
@@ -1646,16 +1657,7 @@ bool Value::resolveFuture()
         }
     }
 
-    if (fut->future.wait_for(std::chrono::microseconds(0)) == std::future_status::ready) {
-        Value resolved = fut->asValue();
-        *this = resolved;
-        if (isException(resolved)) {
-            vm.raiseException(resolved);
-            return false;
-        }
-    }
-
-    return true;
+    *this = fut->asValue();
 }
 
 FutureStatus Value::tryResolveFuture()
@@ -1726,6 +1728,32 @@ Value roxal::defaultValue(ValueType t)
 
 
 
+
+
+std::optional<ValueType> roxal::builtinToValueType(type::BuiltinType bt)
+{
+    switch (bt) {
+        case type::BuiltinType::Nil:     return ValueType::Nil;
+        case type::BuiltinType::Bool:    return ValueType::Bool;
+        case type::BuiltinType::Byte:    return ValueType::Byte;
+        case type::BuiltinType::Int:     return ValueType::Int;
+        case type::BuiltinType::Real:    return ValueType::Real;
+        case type::BuiltinType::Decimal: return ValueType::Decimal;
+        case type::BuiltinType::String:  return ValueType::String;
+        case type::BuiltinType::Range:   return ValueType::Range;
+        case type::BuiltinType::List:    return ValueType::List;
+        case type::BuiltinType::Dict:    return ValueType::Dict;
+        case type::BuiltinType::Vector:  return ValueType::Vector;
+        case type::BuiltinType::Matrix:  return ValueType::Matrix;
+        case type::BuiltinType::Tensor:  return ValueType::Tensor;
+        case type::BuiltinType::Orient:  return ValueType::Orient;
+        case type::BuiltinType::Event:   return ValueType::Event;
+        case type::BuiltinType::Signal:  return ValueType::Signal;
+        case type::BuiltinType::Enum:    return ValueType::Enum;
+        default:
+            return std::nullopt; // Object, Actor, Func, Type — no auto-conversion
+    }
+}
 
 
 Value roxal::toType(ValueType t, Value v, bool strict)
@@ -1893,7 +1921,16 @@ Value roxal::toType(const Value& typeSpec, Value v, bool strict)
         if (ts->typeValue == ValueType::Object || ts->typeValue == ValueType::Actor) {
             if (v.is(typeSpec))
                 return v;
-            throw std::invalid_argument("unable to convert value of type "+to_string(v.type())+" to "+to_string(ts->typeValue));
+            auto typeOf = [](const Value& value) -> Value {
+                if (isObjectInstance(value)) return asObjectInstance(value)->instanceType;
+                if (isActorInstance(value)) return asActorInstance(value)->instanceType;
+                return Value::nilVal();
+            };
+            // by name: "from object to object" wouldn't say what is wrong
+            const Value from = typeOf(v);
+            throw std::invalid_argument("unable to convert value of type "
+                + (from.isNonNil() ? toUTF8StdString(asObjectType(from)->name) : to_string(v.type()))
+                + " to " + toUTF8StdString(asObjectType(typeSpec)->name));
         }
 
         return toType(ts->typeValue, v, strict);

@@ -17,6 +17,7 @@ namespace roxal {
 // Keep this independent from the module cache version because the wire shape
 // can evolve without changing .roc serialization.
 constexpr char ComputeMagic[4] = {'R', 'X', 'C', 'S'};
+// 44: an object type's record has docs, and its properties acceptsNil.
 // 43: builtin modules and their types travel by name (writeValue's tags 3
 // and 4), not by value, so an older peer can't read them.
 // 40: PrintOutput became a general OutputEvent envelope carrying kind,
@@ -24,7 +25,7 @@ constexpr char ComputeMagic[4] = {'R', 'X', 'C', 'S'};
 // 39: ObjModuleType's record grew declAnnotations; the wire ships Values
 // through the same writeValue()/readValue() as the .roc, so peers of different
 // versions would misparse a serialized function's embedded module type.
-constexpr std::uint32_t ComputeVersion = 43;
+constexpr std::uint32_t ComputeVersion = 44;
 
 // Default listen port for `roxal --server`
 constexpr std::uint16_t ComputeDefaultPort = 26925;

@@ -156,6 +156,13 @@ def serve(proto_path: str, address: str):
             def Ping(self, request, context):
                 return pb2.PingResponse()
 
+            def Presence(self, request, context):
+                """Report which fields are set, and send them back as they came."""
+                response = pb2.PresenceReply()
+                response.given = " ".join(field.name for field, _ in request.ListFields())
+                response.echo.CopyFrom(request)
+                return response
+
             def ServerStream(self, request, context):
                 """Stream back 'count' responses with incrementing values."""
                 count = max(1, request.count)

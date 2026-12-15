@@ -4202,6 +4202,14 @@ void ObjObjectType::write(std::ostream& out, roxal::ptr<SerializationContext> ct
     b = isInterface ? 1 : 0; out.write(reinterpret_cast<char*>(&b),1);
     b = isEnumeration ? 1 : 0; out.write(reinterpret_cast<char*>(&b),1);
 
+    ::writeString(out, doc);
+    uint32_t docCount = static_cast<uint32_t>(memberDocs.size());
+    out.write(reinterpret_cast<char*>(&docCount),4);
+    for (const auto& [hash, text] : memberDocs) {
+        out.write(reinterpret_cast<const char*>(&hash),4);
+        ::writeString(out, text);
+    }
+
     writeValue(out, superType, ctx);
 
     uint32_t icount = static_cast<uint32_t>(implementedInterfaces.size());
@@ -4227,6 +4235,8 @@ void ObjObjectType::write(std::ostream& out, roxal::ptr<SerializationContext> ct
         out.write(reinterpret_cast<char*>(&acc),1);
         uint8_t isConst = prop.isConst ? 1 : 0;
         out.write(reinterpret_cast<char*>(&isConst),1);
+        uint8_t acceptsNil = prop.acceptsNil ? 1 : 0;
+        out.write(reinterpret_cast<char*>(&acceptsNil),1);
         writeValue(out, prop.ownerType, ctx);
         uint8_t hasC = prop.ctype.has_value() ? 1 : 0;
         out.write(reinterpret_cast<char*>(&hasC),1);
@@ -4300,6 +4310,14 @@ void ObjObjectType::read(std::istream& in, roxal::ptr<SerializationContext> ctx)
     in.read(reinterpret_cast<char*>(&b),1); isInterface = b!=0;
     in.read(reinterpret_cast<char*>(&b),1); isEnumeration = b!=0;
 
+    doc = ::readString(in);
+    uint32_t docCount; in.read(reinterpret_cast<char*>(&docCount),4);
+    memberDocs.clear();
+    for (uint32_t i=0; i<docCount; i++) {
+        int32_t hash; in.read(reinterpret_cast<char*>(&hash),4);
+        memberDocs[hash] = ::readString(in);
+    }
+
     superType = readValue(in, ctx);
 
     uint32_t icount; in.read(reinterpret_cast<char*>(&icount),4);
@@ -4322,6 +4340,7 @@ void ObjObjectType::read(std::istream& in, roxal::ptr<SerializationContext> ctx)
         Value init  = readValue(in, ctx);
         uint8_t acc; in.read(reinterpret_cast<char*>(&acc),1);
         uint8_t isConst; in.read(reinterpret_cast<char*>(&isConst),1);
+        uint8_t acceptsNil; in.read(reinterpret_cast<char*>(&acceptsNil),1);
         Value ownerType = readValue(in, ctx);
         if (!ownerType.isNil())
             ownerType = ownerType.weakRef();
@@ -4336,7 +4355,7 @@ void ObjObjectType::read(std::istream& in, roxal::ptr<SerializationContext> ctx)
         int32_t hash = uname.hashCode();
         if (ownerType.isNil())
             ownerType = Value::objRef(this).weakRef();
-        Property prop{uname, ptype, init, static_cast<ast::Access>(acc), isConst != 0, ownerType, ct, ctypeElem};
+        Property prop{uname, ptype, init, static_cast<ast::Access>(acc), isConst != 0, ownerType, ct, ctypeElem, acceptsNil != 0};
         // Re-freeze initial value for const members with const type (const bit lost during serialization)
         if (prop.isConst && (prop.type.isNil() || prop.type.isConst())
             && prop.initialValue.isObj() && !prop.initialValue.isConst())
@@ -4446,6 +4465,15 @@ void ObjObjectType::dropReferences()
     for (auto& entry : nestedTypes) {
         entry.second.type = Value::nilVal();
     }
+}
+
+Value ObjObjectType::Property::convert(Value value, bool strict) const
+{
+    if (type.isNil() || !isTypeSpec(type) || asTypeSpec(type)->typeValue == ValueType::Nil)
+        return value;
+    if (acceptsNil && value.isNil())
+        return value;
+    return toType(type, std::move(value), strict);
 }
 
 std::vector<ObjObjectType::PublicPropertyView> ObjObjectType::orderedPublicProperties() const
@@ -7874,6 +7902,19 @@ void ActorInstance::dropReferences()
     }
 }
 
+// What the future of a call returning `returnType` promises.  The name of an
+// object type is left out: a future known to be of the type of the variable
+// it is assigned to is stored as it is, and an object is to be awaited there.
+static ptr<type::Type> promisedTypeFor(const ptr<type::Type>& returnType)
+{
+    if (!returnType || !returnType->obj.has_value())
+        return returnType;
+    ptr<type::Type> promised = make_ptr<type::Type>(returnType->builtin);
+    promised->isConst = returnType->isConst;
+    return promised;
+}
+
+
 Value ActorInstance::queueCall(const Value& callee, const CallSpec& callSpec, Value* argsStackTop,
                                bool forceCompletionFuture)
 {
@@ -7928,7 +7969,7 @@ Value ActorInstance::queueCall(const Value& callee, const CallSpec& callSpec, Va
             if (needsReturnFuture) {
                 // Extract return type for the future's promisedType
                 if (!funcType->func.value().returnTypes.empty())
-                    retType = funcType->func.value().returnTypes[0];
+                    retType = promisedTypeFor(funcType->func.value().returnTypes[0]);
             }
         }
         if (needsReturnFuture) {
@@ -8000,7 +8041,7 @@ Value ActorInstance::queueCall(const Value& callee, const CallSpec& callSpec, Va
             ptr<type::Type> retType;
             if (bound->funcType && bound->funcType->func.has_value()
                 && !bound->funcType->func.value().returnTypes.empty())
-                retType = bound->funcType->func.value().returnTypes[0];
+                retType = promisedTypeFor(bound->funcType->func.value().returnTypes[0]);
             callInfo.returnPromise = make_ptr<std::promise<Value>>();
             std::shared_future<Value> sf = callInfo.returnPromise->get_future().share();
             callInfo.returnFuture = Value::objVal(newFutureObj(sf, retType));

@@ -543,34 +543,6 @@ void VM::emitDiagnostic(std::string_view text,
     emitOutput(event, OutputDelivery::LocalAndCallRoute);
 }
 
-// Map BuiltinType to ValueType for automatic type conversion at call sites.
-// Returns nullopt for types that don't support automatic conversion (e.g.
-// Object, Actor — these are user-defined types where toType() doesn't apply).
-static std::optional<ValueType> builtinToValueType(type::BuiltinType bt)
-{
-    switch (bt) {
-        case type::BuiltinType::Nil:     return ValueType::Nil;
-        case type::BuiltinType::Bool:    return ValueType::Bool;
-        case type::BuiltinType::Byte:    return ValueType::Byte;
-        case type::BuiltinType::Int:     return ValueType::Int;
-        case type::BuiltinType::Real:    return ValueType::Real;
-        case type::BuiltinType::Decimal: return ValueType::Decimal;
-        case type::BuiltinType::String:  return ValueType::String;
-        case type::BuiltinType::Range:   return ValueType::Range;
-        case type::BuiltinType::List:    return ValueType::List;
-        case type::BuiltinType::Dict:    return ValueType::Dict;
-        case type::BuiltinType::Vector:  return ValueType::Vector;
-        case type::BuiltinType::Matrix:  return ValueType::Matrix;
-        case type::BuiltinType::Tensor:  return ValueType::Tensor;
-        case type::BuiltinType::Orient:  return ValueType::Orient;
-        case type::BuiltinType::Event:   return ValueType::Event;
-        case type::BuiltinType::Signal:  return ValueType::Signal;
-        case type::BuiltinType::Enum:    return ValueType::Enum;
-        default:
-            return std::nullopt; // Object, Actor, Func, Type — no auto-conversion
-    }
-}
-
 static ptr<type::Type> builtinConstructorType(ValueType t)
 {
     using PT = type::Type::FuncType::ParamType;
@@ -4350,7 +4322,9 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
 
                         *(thread->stackTop - callSpec.argCount - 1) = inst;
                     }
-                    bool dictArg = (!type->isActor && callSpec.argCount == 1 && isDict(peek(0)));
+                    // Type(dict): build from the dict's entries.  A named argument is
+                    // an ordinary one that happens to be a dict.
+                    bool dictArg = (!type->isActor && callSpec.argCount == 1 && !callSpec.namedArgs() && isDict(peek(0)));
                     bool initAcceptsDict = false;
 
                     auto initClosureObj {initMethod != nullptr ? asClosure(initMethod->closure) : nullptr };
@@ -4479,16 +4453,11 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
                                 if (prop.access != ast::Access::Public)
                                     continue;
                                 Value val { kv.second };
-                                if (!prop.type.isNil() && isTypeSpec(prop.type)) {
-                                    ObjTypeSpec* ts = asTypeSpec(prop.type);
-                                    if (ts->typeValue != ValueType::Nil) {
-                                        try {
-                                            val = toType(ts->typeValue, val, strictConv);
-                                        } catch (std::exception& e) {
-                                            runtimeError(e.what());
-                                            return false;
-                                        }
-                                    }
+                                try {
+                                    val = prop.convert(std::move(val), strictConv);
+                                } catch (std::exception& e) {
+                                    runtimeError(e.what());
+                                    return false;
                                 }
                                 // Direct assignment
                                 objInst->assignProperty(hash, val);
@@ -4549,16 +4518,11 @@ bool VM::callValue(const Value& callee, const CallSpec& callSpec)
                                                  "' when constructing type '" + typeName + "'.");
                                     return false;
                                 }
-                                if (!entry.property->type.isNil() && isTypeSpec(entry.property->type)) {
-                                    ObjTypeSpec* ts = asTypeSpec(entry.property->type);
-                                    if (ts->typeValue != ValueType::Nil) {
-                                        try {
-                                            value = toType(entry.property->type, value, strictConv);
-                                        } catch (std::exception& e) {
-                                            runtimeError(e.what());
-                                            return false;
-                                        }
-                                    }
+                                try {
+                                    value = entry.property->convert(std::move(value), strictConv);
+                                } catch (std::exception& e) {
+                                    runtimeError(e.what());
+                                    return false;
                                 }
                                 assignedKeys.insert(entry.key);
                                 assignedValues.emplace(entry.key, PropertyAssignment{value, entry.property->name, false});
@@ -8819,16 +8783,11 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                         // if type object specified the property type in the declaration,
                         //  convert the value to that type (if possible)
                         if (propertyIt != properties.end()) {
-                            const auto& prop { propertyIt->second };
-                            if (!prop.type.isNil() && isTypeSpec(prop.type)) {
-                                ObjTypeSpec* typeSpec = asTypeSpec(prop.type);
-                                if (typeSpec->typeValue != ValueType::Nil)
-                                    try {
-                                        value = toType(prop.type, value, strictConv);
-                                    } catch(std::exception& e) {
-                                        runtimeError(e.what());
-                                        return errorReturn;
-                                    }
+                            try {
+                                value = propertyIt->second.convert(std::move(value), strictConv);
+                            } catch(std::exception& e) {
+                                runtimeError(e.what());
+                                return errorReturn;
                             }
                         }
                     }
@@ -8853,16 +8812,11 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                     {
                         bool strictConv = asFunction(asClosure(frame->closure)->function)->strict;
                         if (propertyIt != properties.end()) {
-                            const auto& prop { propertyIt->second };
-                            if (!prop.type.isNil() && isTypeSpec(prop.type)) {
-                                ObjTypeSpec* typeSpec = asTypeSpec(prop.type);
-                                if (typeSpec->typeValue != ValueType::Nil)
-                                    try {
-                                        value = toType(prop.type, value, strictConv);
-                                    } catch(std::exception& e) {
-                                        runtimeError(e.what());
-                                        return errorReturn;
-                                    }
+                            try {
+                                value = propertyIt->second.convert(std::move(value), strictConv);
+                            } catch(std::exception& e) {
+                                runtimeError(e.what());
+                                return errorReturn;
                             }
                         }
                     }
@@ -9021,16 +8975,11 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                     {
                         bool strictConv = asFunction(asClosure(frame->closure)->function)->strict;
                         if (propertyIt != properties.end()) {
-                            const auto& prop { propertyIt->second };
-                            if (!prop.type.isNil() && isTypeSpec(prop.type)) {
-                                ObjTypeSpec* typeSpec = asTypeSpec(prop.type);
-                                if (typeSpec->typeValue != ValueType::Nil)
-                                    try {
-                                        value = toType(prop.type, value, strictConv);
-                                    } catch(std::exception& e) {
-                                        runtimeError(e.what());
-                                        return errorReturn;
-                                    }
+                            try {
+                                value = propertyIt->second.convert(std::move(value), strictConv);
+                            } catch(std::exception& e) {
+                                runtimeError(e.what());
+                                return errorReturn;
                             }
                         }
                     }
@@ -9067,16 +9016,11 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                     {
                         bool strictConv = asFunction(asClosure(frame->closure)->function)->strict;
                         if (propertyIt != properties.end()) {
-                            const auto& prop { propertyIt->second };
-                            if (!prop.type.isNil() && isTypeSpec(prop.type)) {
-                                ObjTypeSpec* typeSpec = asTypeSpec(prop.type);
-                                if (typeSpec->typeValue != ValueType::Nil)
-                                    try {
-                                        value = toType(prop.type, value, strictConv);
-                                    } catch(std::exception& e) {
-                                        runtimeError(e.what());
-                                        return errorReturn;
-                                    }
+                            try {
+                                value = propertyIt->second.convert(std::move(value), strictConv);
+                            } catch(std::exception& e) {
+                                runtimeError(e.what());
+                                return errorReturn;
                             }
                         }
                     }
@@ -11376,6 +11320,7 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                     subType->propertyOrder = std::move(order);
                 }
                 subType->nestedTypes.insert(superType->nestedTypes.cbegin(), superType->nestedTypes.cend());
+                subType->memberDocs.insert(superType->memberDocs.cbegin(), superType->memberDocs.cend());
                 pop();
                 break;
             }

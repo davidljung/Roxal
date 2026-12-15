@@ -190,8 +190,15 @@ std::string Type::toString() const
         else
             tspec += "(...)";
     }
+    else if ((builtin == BuiltinType::Object || builtin == BuiltinType::Actor)
+             && obj.has_value() && !obj->name.isEmpty()) {
+        // a named user type prints as its name (`p :Point`), not its category
+        tspec = (isConst ? "const " : "") + toUTF8StdString(obj->name);
+    }
     else if (builtin == BuiltinType::Enum) {
-        if (enumer.has_value()) {
+        if (enumer.has_value() && !enumer->name.isEmpty())
+            tspec = (isConst ? "const " : "") + toUTF8StdString(enumer->name);
+        else if (enumer.has_value()) {
             auto enumType { enumer.value() };
             tspec += "(";
             const auto& enumValues { enumType.values };

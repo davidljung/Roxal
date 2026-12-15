@@ -125,20 +125,13 @@ void addVariables(CandidateSink& sink, const std::vector<VariablesMap::NameValue
 
 void addTypeMembers(CandidateSink& sink, ObjObjectType* type)
 {
-    // Declared members only, the type's own first, then what it inherits.
-    for (ObjObjectType* t = type; t != nullptr;
-         t = (t->superType.isNil() || !isTypeSpec(t->superType))
-                 ? nullptr : asObjectType(t->superType)) {
-        for (const auto& property : collectPropertyEntries(t))
-            sink.add(property.name, "property", property.type);
-        for (const auto& method : collectMethodEntries(t))
-            sink.add(method.name, "method", method.type);
-        for (const auto& [hash, nested] : t->nestedTypes) {
-            (void)hash;
-            if (nested.access == ast::Access::Public)
-                sink.add(toUTF8StdString(nested.name), "type", "");
-        }
-    }
+    for (const auto& property : collectFieldEntries(type))
+        sink.add(property.name, "property", property.type);
+    for (const auto& method : collectMethodEntries(type))
+        sink.add(method.name, "method", method.type);
+    for (const auto& member : membersOf(type))
+        if (member.kind == TypeMember::Kind::NestedType)
+            sink.add(toUTF8StdString(member.name), "type", "");
 }
 
 void addEnumLabels(CandidateSink& sink, ObjObjectType* enumType)

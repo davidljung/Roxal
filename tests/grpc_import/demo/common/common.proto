@@ -1,0 +1,18 @@
+// Fixture for the grpc_import_packages test: types that files of two other
+// packages use.
+syntax = "proto3";
+
+package demo.common;
+
+message Stamp {
+    message Zone {
+        string name = 1;
+    }
+    int64 micros = 1;
+    Zone zone = 2;
+}
+
+enum Mode {
+    MODE_NONE = 0;
+    MODE_ON = 1;
+}

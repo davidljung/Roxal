@@ -2,6 +2,7 @@
 
 #include "Annotations.h"
 #include "BuiltinModule.h"
+#include "Introspection.h"
 #include "ASTGenerator.h"
 
 namespace roxal {
@@ -36,7 +37,9 @@ private:
     Value inspect_calling_module_builtin(ArgsView args);
     Value inspect_main_module_builtin(ArgsView args);
 
-    Value signatureValue(ObjFunction* fn);
+    Value signatureValue(const CallableSignature& signature);   // a Signature mirror
+    Value signatureList(const std::vector<CallableSignature>& signatures);
+    Value typeMemberList(ObjObjectType* type);                  // Member mirrors
 
     // One AnnotationInfo mirror object, arguments evaluated.  `owner` is the
     // module the annotation was declared in (for bare names and @suffix

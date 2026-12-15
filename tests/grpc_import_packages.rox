@@ -1,0 +1,42 @@
+
+// Proto types that files of several packages use: each importing module has
+// them, whichever file was imported first, and they are the same types.
+import demo.one.one
+import demo.two.two
+import demo.common.common
+import inspect
+
+print(demo_one.Stamp(micros=1).micros)
+print(demo_two.Stamp(micros=2).micros)
+print(demo_common.Stamp(micros=3).micros)
+print(demo_one.Stamp == demo_common.Stamp)
+
+// A package's own type keeps its name
+print(demo_common.Mode.MODE_ON)
+print(demo_two.Mode(own='mine').own)
+
+proc show(type_value):
+    print(type_value)
+    for m in inspect.members(type_value):
+        if m.kind == 'field':
+            print("  {m.name} :{m.declared_type}")
+        for s in m.signatures:
+            if s.has('grpc'):
+                for p in s.params:
+                    print("  {s.name} {p.name} :{p.param_type}")
+                print("  {s.name} -> {s.return_types}")
+show(demo_one.Entry)
+show(demo_one.OneService)
+show(demo_two.TwoService)    // the other Mode by its full name
+for p in inspect.signatures(demo_two.TwoService().Set)[0].params:
+    if p.name == 'own_mode':
+        print(p.type_value == demo_two.Mode)
+for p in inspect.signatures(demo_one.OneService().Get)[0].params:
+    if p.name == 'zone':
+        print(p.type_value == demo_common.Stamp.Zone)
+
+// A message field takes its own type only
+var e = demo_one.Entry(stamp=demo_common.Stamp(micros=5))
+e.next = demo_one.Entry(later=demo_one.Later(n=6))
+print(e.stamp.micros + e.next.later.n)
+e.stamp = demo_one.Later()

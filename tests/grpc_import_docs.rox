@@ -1,0 +1,31 @@
+
+// The comments in a .proto file are the docs of what they are on: the one
+// above a declaration, or else the one after it.
+import demo.docs.documented.*
+import inspect
+
+proc show(type_value):
+    for m in inspect.members(type_value):
+        print("{m.kind} {m.name}: '{m.doc}'")
+
+show(Light)
+show(Lamp)
+show(LampService)
+for m in inspect.members(inspect.calling_module()):
+    if m.kind == 'type':
+        print("{m.name}: '{m.doc}'")
+
+print(help(Light))
+print(help(Lamp))
+print(help(LampService().Set))
+
+// A type that extends a message has its fields' docs
+type Torch object extends Lamp:
+    var battery :real = 1.0
+print(inspect.members(Torch)[0].doc)
+
+// Where an RPC is declared
+for m in inspect.members(LampService):
+    for s in m.signatures:
+        if s.has('grpc'):
+            print("{s.name} {s.source_file.split('/')[-1]} {s.line}")

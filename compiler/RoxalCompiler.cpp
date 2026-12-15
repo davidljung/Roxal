@@ -85,7 +85,7 @@ static unsigned long currentProcessId()
     return static_cast<unsigned long>(::getpid());
 #endif
 }
-constexpr std::uint32_t ModuleCacheVersion = 67;   // 67: overloads chosen at compile time from better type information (66: SetPropAccessor opcode, copy-into no longer stores back; 65: annotated declarations' line = their own line, not the @ line)
+constexpr std::uint32_t ModuleCacheVersion = 70;   // 70: types have docs (69: a type's properties record acceptsNil; 68: debug info's parameter type names are the type's name, not `object`; 67: overloads chosen at compile time from better type information; 66: SetPropAccessor opcode, copy-into no longer stores back; 65: annotated declarations' line = their own line, not the @ line)
 
 std::filesystem::path moduleCachePathFor(const std::filesystem::path& sourcePath) {
     if (sourcePath.empty())
@@ -624,6 +624,18 @@ ASTVisitor::TraversalOrder RoxalCompiler::traversalOrder() const
 
 
 
+
+
+// The type written as `varType`, for a signature: a named one by name only.
+static ptr<type::Type> typeReference(const VarType& varType)
+{
+    if (std::holds_alternative<BuiltinType>(varType))
+        return make_ptr<type::Type>(std::get<BuiltinType>(varType));
+    ptr<type::Type> type = make_ptr<type::Type>(BuiltinType::Object);
+    type->obj = type::Type::ObjectType{};
+    type->obj->name = joinTypeName(std::get<TypeName>(varType));
+    return type;
+}
 
 
 std::any RoxalCompiler::visit(ptr<ast::File> ast)
@@ -1818,6 +1830,8 @@ std::any RoxalCompiler::visit(ptr<ast::TypeDecl> ast)
                     ptr<type::Type> accType = make_ptr<type::Type>(BuiltinType::Func);
                     accType->func = type::Type::FuncType{};
                     accType->func->isProc = isSetter;
+                    if (!isSetter)
+                        accType->func->returnTypes.push_back(typeReference(prop->varType.value()));
 
                     enterFuncScope(enclosingModuleScope->moduleType,
                                    accName, FunctionType::Method, accType);
@@ -2039,6 +2053,9 @@ std::any RoxalCompiler::visit(ptr<ast::TypeDecl> ast)
             ptr<type::Type> getterType = make_ptr<type::Type>(BuiltinType::Func);
             getterType->func = type::Type::FuncType{};
             getterType->func->isProc = false;
+            // (a concrete one's type is that of the backing field)
+            if (getterAbstract)
+                getterType->func->returnTypes.push_back(typeReference(propAccessor->propType));
 
             // Start function compilation
             enterFuncScope(enclosingModuleScope->moduleType, getterName, FunctionType::Method, getterType);
@@ -4536,18 +4553,6 @@ void RoxalCompiler::emitStarInitPrologue(const std::vector<StarInitMember>& memb
         }
     }
 
-    // Helper that turns an AST VarType (BuiltinType | TypeName) into a
-    // runtime type::Type used in synthesized FuncType params.
-    auto varTypeToFuncParamType = [&](const VarType& vt) -> ptr<type::Type> {
-        if (std::holds_alternative<BuiltinType>(vt)) {
-            return make_ptr<type::Type>(std::get<BuiltinType>(vt));
-        }
-        auto pt = make_ptr<type::Type>(BuiltinType::Object);
-        pt->obj = type::Type::ObjectType{};
-        pt->obj->name = joinTypeName(std::get<TypeName>(vt));
-        return pt;
-    };
-
     // 1. Populate the function's FuncType params from the public properties so
     //    OverloadResolver sees the expanded signature in source-declaration
     //    order.
@@ -4567,7 +4572,7 @@ void RoxalCompiler::emitStarInitPrologue(const std::vector<StarInitMember>& memb
             pt.nameHashCode = m.name.hashCode();
             pt.hasDefault = true;
             if (m.declaredType.has_value())
-                pt.type = varTypeToFuncParamType(m.declaredType.value());
+                pt.type = typeReference(m.declaredType.value());
             fts.params.push_back(pt);
         }
     }

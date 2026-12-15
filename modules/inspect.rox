@@ -228,7 +228,10 @@ type Param object:
   # one parameter of a Signature
   var name:string = ''
   var param_type             # declared type as a string, or nil
+  var type_value             # ... and as a value, which members() accepts; nil also if the
+                             # name can't be resolved
   var has_default:bool = false
+  var accepts_nil:bool = false  # nil can be passed
   var variadic:bool = false  # declared ...name
 
   proc init(*):
@@ -261,7 +264,9 @@ type Signature object:
   var name:string = ''
   var params = []            # list of Param, in declaration order
   var return_types = []      # list of type names as strings
+  var return_type_values = []  # ... and as values, as for Param.type_value
   var is_proc:bool = false
+  var doc:string = ''        # the doc string, '' if none
   var annotations = []       # list of AnnotationInfo
   var source_file            # file the callable was declared in, or nil
   var line:int = 0           # declaration line (0 = unknown)
@@ -289,10 +294,19 @@ type Signature object:
 
 
 type Member object:
-  # one member of a module
+  # one member of a module or of a type
   var name:string = ''
-  var value                  # the live value
-  var kind:string = ''       # 'func' | 'proc' | 'type' | 'var' | 'const' | 'module'
+  var kind:string = ''       # 'func' | 'proc' | 'type' | 'const'; of a module also
+                             # 'var' | 'module'; of a type also 'field' | 'enum_value'
+  var value                  # of a module: the live value.  Of a type: a field's initial
+                             # value, or nil for a method, which has none without an object
+  var declared_type          # of a type's field or const: its declared type, as a string
+  var type_value             # ... and as a value, which members() accepts.  Both nil if it
+                             # was declared without one
+  var accepts_nil:bool = false # of a type's field: nil can be assigned to it
+  var read_only:bool = false # of a type's members: all but the fields that can be assigned
+  var signatures = []        # of a func or proc: list of Signature, one per overload
+  var doc:string = ''        # the doc string, '' if none
   var annotations = []       # list of AnnotationInfo, on the declaration
 
   func annotation(name :string):
@@ -311,9 +325,14 @@ type Member object:
 
 
 @builtin
-func members(module) -> list:
-  """the members of a module, as Member objects.  Callables come first in
-  declaration order (by source line), then everything else by name.
+func members(target) -> list:
+  """the members of a module or of a type (an object, actor, interface or enum
+  type), as Member objects.
+
+  Of a module, callables come first in declaration order (by source line), then
+  everything else by name.  Of a type, its public members with those it
+  inherits: fields and consts in declaration order, then methods, nested types
+  and enum values; a builtin type has none.
 
   Every kind of member reports its annotations, not just callables: a
   declaration's own annotations win, so '@a var f = <closure>' reports @a,
@@ -323,7 +342,9 @@ func members(module) -> list:
 @builtin
 func signatures(callable) -> list:
   """the signatures of a callable, one Signature per overload.  Accepts a
-  function, closure, bound method or overload set.  Annotation arguments are
+  function, closure, bound method or overload set, and a native function or
+  method (a builtin, or a gRPC service's method); a native that declares no
+  signature gives an empty list.  Annotation arguments are
   evaluated: literals, lists and dicts of literals, negated numbers, suffixed
   literals (2s) and bare names (resolved as module variables, then globals)"""
 

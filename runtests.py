@@ -200,7 +200,7 @@ tests = [
     'json5_writer', 'json5_nonfinite', 'json5_nonfinite_err',
     'json5_roundtrip',
     'byteops', 'bitwise', 'byte_int_bits', 'int64_promotion', 'int64_bounds', 'list_byte_concat', 'list_enum_concat',
-    'object_init', 'object_constructor_args', 'object_constructor_unknown_arg', 'object_constructor_arg_count',
+    'object_init', 'object_constructor_args', 'ctor_named_dict_arg', 'object_constructor_unknown_arg', 'object_constructor_arg_count',
     'object_inherit_is', 'object_downcast', 'object_ref_member_default',
     'star_init_basic', 'star_init_body_post_action', 'star_init_coexist',
     'star_init_inherited', 'star_init_empty',
@@ -350,11 +350,12 @@ tests = [
     'fileio_remove', 'fileio_errors', 'native_raise_defaulted', 'workspace_fs',
     'string_concat_roundtrip', 'actor_concat_stress',
     'help_doc', 'help_wait', 'help_time_wall_now', 'help_time_wall_now_instance', 'docstring_func',
+    'signature_type_names', 'actor_return_awaited',
     'builtin_object_methods', 'math_counter_signal', 'print_flush', 'print_channels',
     'print_channel_invalid', 'sys_paths',
     'sys_platform', 'sys_defined',
-    'grpc_message_types', 'grpc_service_actor', 'grpc_int64_values', 'grpc_runtime_error', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types',
-    'grpc_import_shared', 'grpc_import_shared_first', 'grpc_import_well_known',
+    'grpc_message_types', 'grpc_service_actor', 'grpc_int64_values', 'grpc_runtime_error', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types', 'grpc_maps', 'grpc_presence', 'grpc_params',
+    'grpc_import_shared', 'grpc_import_shared_first', 'grpc_import_packages', 'grpc_import_well_known', 'grpc_inspect', 'grpc_import_docs',
     'rt_execution',
     'operator_conv_string', 'operator_conv_string_rettype', 'return_type_conv', 'return_type_conv_upcast',
     'operator_conv_string_inherit',
@@ -394,9 +395,9 @@ tests = [
     'actor_member_modvar_collision'
 ]
 
-grpc_tests = ['grpc_message_types', 'grpc_service_actor', 'grpc_int64_values', 'grpc_runtime_error', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types',
-              'grpc_import_shared', 'grpc_import_shared_first', 'grpc_import_well_known']
-grpc_server_tests = ['grpc_int64_values', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types']
+grpc_tests = ['grpc_message_types', 'grpc_service_actor', 'grpc_int64_values', 'grpc_runtime_error', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types', 'grpc_maps', 'grpc_presence', 'grpc_params',
+              'grpc_import_shared', 'grpc_import_shared_first', 'grpc_import_packages', 'grpc_import_well_known', 'grpc_inspect', 'grpc_import_docs']
+grpc_server_tests = ['grpc_int64_values', 'grpc_streaming', 'grpc_stream_lift', 'grpc_stream_on_input', 'grpc_args', 'grpc_metadata', 'grpc_nested_types', 'grpc_maps', 'grpc_presence', 'grpc_params']
 fileio_tests = [
     'fileio_basic', 'fileio_binary', 'fileio_read_binary', 'fileio_write_binary',
     'fileio_actor_write', 'fileio_delete', 'fileio_extra', 'fileio_packed',
@@ -435,7 +436,7 @@ inspect_tests = [
     'testing_shared_fixtures', 'testing_session_fixtures',
     'testing_cleanup_failure', 'testing_annotation_typo',
     # runtime reflection (live objects, not source text)
-    'inspect_members', 'inspect_signatures', 'inspect_call', 'inspect_call_err',
+    'inspect_members', 'inspect_type_members', 'inspect_signatures', 'inspect_call', 'inspect_call_err',
     'inspect_modctx',
     # annotations retained on module-level declarations (var/const/type)
     'inspect_var_annotations', 'inspect_var_annotations_cached', 'annot_var_arg_err',
@@ -527,6 +528,7 @@ compute_server_tests = [
     'remote_actor_gc_inflight',
     'remote_actor_imported_type',
     'remote_actor_forwarded_type',
+    'remote_actor_return_type',
     'remote_actor_signal_err',
     'remote_actor_tensor',
     'remote_actor_refresh_here',

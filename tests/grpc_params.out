@@ -1,0 +1,16 @@
+[limit ratio] limit=5 ratio=2.5 on=nil note=nil color=nil
+[limit ratio] limit=5 ratio=2.5 on=nil note=nil color=nil
+[limit ratio] limit=5 ratio=2.5 on=nil note=nil color=nil
+[ratio note] limit=nil ratio=2.5 on=nil note=n color=nil
+[limit] limit=1 ratio=nil on=nil note=nil color=nil
+[limit] limit=2 ratio=nil on=nil note=nil color=nil
+[limit ratio color] limit=7 ratio=1 on=nil note=nil color=COLOR_RED
+[limit] limit=9 ratio=nil on=nil note=nil color=nil
+from an actor
+status:status:in
+[limit] limit=3 ratio=nil on=nil note=nil color=nil
+request type: <exception Presence expects a PresenceRequest as its request, not Nested>
+message type: <exception unable to convert value of type Everything to Nested>
+enum label: <exception enum type 'Color' has no label 'COLOR_PINK'>
+argument: <exception no limit>
+[limit] limit=1 ratio=nil on=nil note=nil color=nil

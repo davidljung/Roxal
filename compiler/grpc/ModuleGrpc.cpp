@@ -4,6 +4,7 @@
 #include "GrpcStatus.h"
 #include "VM.h"
 #include "Object.h"
+#include "Introspection.h"
 #include "core/AST.h"
 #include "dataflow/Signal.h"
 
@@ -148,38 +149,79 @@ Value ModuleGrpc::getOrCreateModule(const std::string& name)
     return moduleVal;
 }
 
-void ModuleGrpc::registerGeneratedTypes(Value moduleVal, const std::vector<Value>& types)
+void ModuleGrpc::registerGeneratedTypes(Value moduleVal, const ProtoAdapter::FileTypes& types)
 {
     ObjModuleType* mod = asModuleType(moduleVal);
-    for (const auto& typeVal : types) {
-        if (!isObjectType(typeVal) && !isEnumType(typeVal))
-            continue;
+    for (const auto& type : types.own)
+        mod->vars.store(asDeclaredType(type)->name, type, true);
+    // The types that the file uses from others are names of its module too, but
+    // not in place of its package's own of the same name.
+    for (const auto& type : types.imported)
+        if (!mod->vars.exists(asDeclaredType(type)->name))
+            mod->vars.store(asDeclaredType(type)->name, type, true);
+}
 
-        ObjObjectType* type = asObjectType(typeVal);
-        mod->vars.store(type->name, typeVal, true);
+ptr<type::Type> ModuleGrpc::signatureType(ObjModuleType* module, const Value& propertyType, const std::string& fullName) const
+{
+    if (fullName.empty()) {
+        if (!isTypeSpec(propertyType))
+            return nullptr;
+        return make_ptr<type::Type>(valueTypeToBuiltin(asTypeSpec(propertyType)->typeValue));
     }
+    // By its name in the module, if that is what the name means there (another
+    // package's type can have the name of one of this package's).
+    std::string name = adapter->nameInPackage(fullName);
+    const std::string outermost = name.substr(0, name.find('.'));
+    const std::string package = fullName.substr(0, fullName.size() - name.size());
+    auto named = module->vars.load(toUnicodeString(outermost));
+    if (!named.has_value() || !named->is(adapter->declForFullName(package + outermost), false))
+        name = fullName;
+
+    ptr<type::Type> type = make_ptr<type::Type>(type::BuiltinType::Object);
+    type->obj = type::Type::ObjectType();
+    type->obj->name = toUnicodeString(name);
+    return type;
+}
+
+// What the .proto says of an RPC that a signature doesn't show.
+static ptr<ast::Annotation> grpcAnnotation(const ProtoAdapter::ServiceInfo& service,
+                                           const ProtoAdapter::ServiceInfo::Method& method)
+{
+    ptr<ast::Annotation> annotation = make_ptr<ast::Annotation>();
+    annotation->name = toUnicodeString("grpc");
+    annotation->interval = { ast::LinePos(method.source.line, 0), ast::LinePos(method.source.line, 0) };
+    auto addString = [&](const char* name, const std::string& value) {
+        ptr<ast::Str> str = make_ptr<ast::Str>();
+        str->str = toUnicodeString(value);
+        annotation->args.emplace_back(toUnicodeString(name), str);
+    };
+    auto addBool = [&](const char* name, bool value) {
+        ptr<ast::Bool> literal = make_ptr<ast::Bool>(value);
+        annotation->args.emplace_back(toUnicodeString(name), literal);
+    };
+    addString("service", service.package.empty() ? service.name : service.package + "." + service.name);
+    addString("method", method.name);
+    addString("request", method.inputTypeFullName);
+    addString("response", method.outputTypeFullName);
+    addBool("client_streaming", method.clientStreaming);
+    addBool("server_streaming", method.serverStreaming);
+    return annotation;
 }
 
 void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapter::ServiceInfo>& services)
 {
     ObjModuleType* mod = asModuleType(moduleVal);
-    auto makeObjTypeMeta = [](const std::string& fullName) -> ptr<type::Type> {
-        ptr<type::Type> t = make_ptr<type::Type>(type::BuiltinType::Object);
-        t->obj = type::Type::ObjectType();
-        auto pos = fullName.find_last_of('.');
-        std::string shortName = pos == std::string::npos ? fullName : fullName.substr(pos + 1);
-        t->obj->name = toUnicodeString(shortName);
-        return t;
-    };
 
     for (const auto& svc : services) {
         Value serviceTypeVal = makeServiceType(svc.name);
         ObjObjectType* svcType = asObjectType(serviceTypeVal);
+        svcType->doc = toUnicodeString(svc.source.doc);
 
         // init(addr:string="127.0.0.1:50051", opts:dict={})
         std::vector<std::optional<type::Type::FuncType::ParamType>> initParams;
         initParams.emplace_back(type::Type::FuncType::ParamType(toUnicodeString("addr")));
         initParams.back()->type = make_ptr<type::Type>(type::BuiltinType::String);
+        initParams.back()->hasDefault = true;
         type::Type::FuncType::ParamType optParam(toUnicodeString("opts"));
         optParam.type = make_ptr<type::Type>(type::BuiltinType::Dict);
         optParam.hasDefault = true;
@@ -293,7 +335,7 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
             if (timeoutMs.has_value())
                 setProp(toUnicodeString("__timeout_ms"), Value::intVal(static_cast<int64_t>(timeoutMs.value())));
             return Value::nilVal();
-        }, initParams.size(), initParams);
+        }, initParams);
 
         // close(): release connector/channel
         addNativeMethod(svcType, "close", [](VM&, ArgsView args) -> Value {
@@ -308,7 +350,7 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
             clearProp(toUnicodeString("__connector"));
             clearProp(toUnicodeString("__channel"));
             return Value::nilVal();
-        }, 0);
+        });
 
         for (const auto& method : svc.methods) {
             Value requestTypeVal = adapter->declForFullName(method.inputTypeFullName);
@@ -317,45 +359,54 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
             ObjObjectType* requestType = asObjectType(requestTypeVal);
             Value requestTypeWeak = requestTypeVal.weakRef();
 
-            std::vector<int32_t> fieldHashes;
-            fieldHashes.reserve(requestType->propertyOrder.size());
-
-            std::vector<std::optional<type::Type::FuncType::ParamType>> mparams;
-            std::vector<Value> paramDefaults;
-
-            type::Type::FuncType::ParamType requestParam(toUnicodeString("request"));
-            requestParam.type = makeObjTypeMeta(method.inputTypeFullName);
-            requestParam.hasDefault = true;
-            mparams.emplace_back(requestParam);
-            paramDefaults.push_back(Value::nilVal());
-
-            for (int32_t hash : requestType->propertyOrder) {
-                auto pit = requestType->properties.find(hash);
-                if (pit == requestType->properties.end())
-                    continue;
-                const auto& prop = pit->second;
-                type::Type::FuncType::ParamType fieldParam(prop.name);
-                fieldParam.hasDefault = true;
-                mparams.emplace_back(fieldParam);
-                paramDefaults.push_back(Value::nilVal());
-                fieldHashes.push_back(hash);
-            }
-
             Value responseTypeVal = adapter->declForFullName(method.outputTypeFullName);
             if (responseTypeVal.isNil() || !isObjectType(responseTypeVal))
                 throw std::runtime_error("Unknown response type for gRPC method " + method.name);
             ObjObjectType* responseType = asObjectType(responseTypeVal);
             Value responseTypeWeak = responseTypeVal.weakRef();
 
+            const std::vector<int32_t> fieldHashes = requestType->propertyOrder;
+            const bool isClientStreaming = method.clientStreaming;
+            const bool isServerStreaming = method.serverStreaming;
+
+            // A parameter for each field of the request, then `request` to give
+            // a whole one instead.  One left out is nil, and leaves its field
+            // at the message's default.
+            std::vector<std::optional<type::Type::FuncType::ParamType>> mparams;
+            auto addParam = [&](const ustring& name, const ptr<type::Type>& type, bool acceptsNil) {
+                type::Type::FuncType::ParamType param(name);
+                // What a client-streaming call takes is a signal, whichever
+                // parameter it is given as.
+                if (type && !isClientStreaming)
+                    param.type = type;
+                param.hasDefault = true;
+                param.acceptsNil = acceptsNil;
+                mparams.emplace_back(param);
+            };
+            for (size_t i = 0; i < fieldHashes.size(); ++i) {
+                const auto& prop = requestType->properties.at(fieldHashes[i]);
+                addParam(prop.name, signatureType(mod, prop.type, method.inputFieldTypes.at(i)), prop.acceptsNil);
+            }
+            addParam(toUnicodeString("request"), signatureType(mod, requestTypeVal, method.inputTypeFullName), true);
+            const std::vector<Value> paramDefaults(mparams.size(), Value::nilVal());
+
+            // As flattenResponse below has it.
             std::vector<ptr<type::Type>> returns;
-            returns.push_back(makeObjTypeMeta(method.outputTypeFullName));
+            if (isServerStreaming)
+                returns.push_back(make_ptr<type::Type>(type::BuiltinType::Signal));
+            else if (isClientStreaming || responseType->propertyOrder.size() > 1)
+                returns.push_back(signatureType(mod, responseTypeVal, method.outputTypeFullName));
+            else if (responseType->propertyOrder.size() == 1)
+                returns.push_back(signatureType(mod, responseType->properties.at(responseType->propertyOrder.front()).type,
+                                                method.outputFieldTypes.at(0)));
 
-            bool isClientStreaming = method.clientStreaming;
-            bool isServerStreaming = method.serverStreaming;
-
-            addNativeMethod(svcType, method.name,
+            ObjFunction* function = addNativeMethod(svcType, method.name,
                 [this, method, requestTypeWeak, responseTypeWeak, fieldHashes,
                  isClientStreaming, isServerStreaming](VM& vm, ArgsView args) -> Value {
+                  // What goes wrong is returned as an exception, which the
+                  // caller's future raises; one thrown from here wouldn't
+                  // reach the caller.
+                  try {
                     Value requestTypeVal = requestTypeWeak.strongRef();
                     if (requestTypeVal.isNil())
                         throw std::runtime_error("gRPC request type unavailable for method " + method.name);
@@ -364,46 +415,45 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
                     if (responseTypeVal.isNil())
                         throw std::runtime_error("gRPC response type unavailable for method " + method.name);
                     ObjObjectType* responseType = asObjectType(responseTypeVal);
-                    size_t expectedArgs = fieldHashes.size() + 2;
 
-                    if (args.size() < 1 || args.size() > expectedArgs || !isActorInstance(args[0]))
+                    // the receiver, then the parameters, of which those at the
+                    // end can be missing
+                    const size_t requestArg = fieldHashes.size() + 1;
+                    if (args.size() < 1 || args.size() > requestArg + 1 || !isActorInstance(args[0]))
                         throw std::invalid_argument(method.name + " expects receiver plus parameters");
                     ActorInstance* self = asActorInstance(args[0]);
-                    Value requestArg = (args.size() >= 2) ? args[1] : Value::nilVal();
-                    Value requestValue;
 
-                    // Check if args[1] is a full request object of the expected type
-                    bool isRequestObj = !requestArg.isNil() && isObjectInstance(requestArg)
-                                        && asObjectInstance(requestArg)->instanceType.is(requestTypeVal);
+                    std::vector<Value> given(requestArg + 1);
+                    for (size_t i = 1; i < args.size(); ++i) {
+                        given[i] = args[i];
+                        // another call's result, perhaps
+                        given[i].awaitFuture();
+                        if (isException(given[i]))
+                            return given[i];
+                        // only a client-streaming call consumes a signal
+                        if (!isClientStreaming)
+                            given[i].resolveSignal();
+                    }
 
-                    if (isRequestObj) {
-                        requestValue = requestArg;
-                    } else if (fieldHashes.empty()) {
-                        // Empty request type — auto-construct with no fields needed
-                        requestValue = Value::objectInstanceVal(requestTypeVal);
-                    } else {
-                        // Build request from field arguments.
-                        // If args[1] is nil (defaulted/skipped), field args start at position 2.
-                        // Otherwise args[1] is the first field value (positional field args).
+                    // A whole request can also be given as the only positional
+                    // argument (unless that could be the first field).
+                    auto isRequest = [&](const Value& v) { return isObjectInstance(v) && v.is(requestTypeVal); };
+                    Value requestValue = given[requestArg];
+                    if (requestValue.isNil() && !fieldHashes.empty() && isRequest(given[1])
+                        && !requestType->properties.at(fieldHashes[0]).type.is(requestTypeVal, false))
+                        requestValue = given[1];
+
+                    if (requestValue.isNil()) {
                         requestValue = Value::objectInstanceVal(requestTypeVal);
                         ObjectInstance* inst = asObjectInstance(requestValue);
-                        size_t fieldStart = requestArg.isNil() ? 2 : 1;
-                        size_t providedFields = (args.size() > fieldStart) ? args.size() - fieldStart : 0;
-                        for (size_t i = 0; i < fieldHashes.size(); ++i) {
-                            Value argVal = (i < providedFields) ? args[fieldStart + i] : Value::nilVal();
-                            if (argVal.isNil())
-                                continue;
-                            auto propIt = requestType->properties.find(fieldHashes[i]);
-                            Value coerced = argVal;
-                            if (propIt != requestType->properties.end()) {
-                                const auto& prop = propIt->second;
-                                if (!prop.type.isNil()) {
-                                    coerced = toType(prop.type, argVal, false);
-                                }
-                            }
-                            inst->assignProperty(fieldHashes[i], coerced);
-                        }
+                        for (size_t i = 0; i < fieldHashes.size(); ++i)
+                            if (given[i + 1].isNonNil())
+                                inst->assignProperty(fieldHashes[i], requestType->properties.at(fieldHashes[i])
+                                                                         .convert(given[i + 1], /*strict=*/false));
                     }
+                    else if (!isRequest(requestValue))
+                        throw std::invalid_argument(method.name + " expects a " + toUTF8StdString(requestType->name)
+                                                    + " as its request, not " + requestValue.typeName());
 
                     // reuse connector if available, else create and store
                     Value connVal = self->propertySlot(toUnicodeString("__connector").hashCode()).value;
@@ -434,57 +484,15 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
                         if (ms > 0)
                             timeout = std::chrono::milliseconds(ms);
                     }
-                    // Check if any field argument is a signal (triggers client streaming)
-                    bool hasSignalArg = false;
-                    for (size_t i = 2; i < args.size(); ++i) {
-                        if (isSignal(args[i])) {
-                            hasSignalArg = true;
-                            break;
-                        }
-                    }
-
-                    // Determine if we should use streaming
-                    bool useStreaming = isClientStreaming || isServerStreaming || hasSignalArg;
-
                     Value reqStorage[1] = { requestValue };
                     ArgsView reqArgs(reqStorage, 1);
                     Value resp;
-                    try {
-                        if (useStreaming) {
-                            // For streaming, use callStreaming which handles signal-based streaming
-                            bool effectiveClientStreaming = isClientStreaming || hasSignalArg;
-                            resp = comm->callStreaming(method.name, reqArgs,
-                                                       effectiveClientStreaming, isServerStreaming, timeout);
-                        } else {
-                            resp = comm->call(method.name, reqArgs, timeout);
-                        }
-                    } catch (const GrpcStatusError& ge) {
-                        const bool isAppStatus =
-                            classifyGrpcStatus(ge.code()) == GrpcFailureKind::Application;
-                        auto exTypeOpt = vm.loadGlobal(toUnicodeString(grpcExceptionTypeName(ge.code())));
-                        Value exType = exTypeOpt.has_value() ? exTypeOpt.value() : Value::nilVal();
-                        Value msg = Value::stringVal(toUnicodeString(std::string(ge.what())));
-                        Value detail = Value::dictVal();
-                        ObjDict* dict = asDict(detail);
-                        dict->store(Value::stringVal(toUnicodeString("grpc_status_code")),
-                                    Value::intVal(static_cast<int64_t>(ge.code())));
-                        dict->store(Value::stringVal(toUnicodeString("grpc_status_name")),
-                                    Value::stringVal(toUnicodeString(grpcStatusCodeName(ge.code()))));
-                        dict->store(Value::stringVal(toUnicodeString("grpc_method")),
-                                    Value::stringVal(toUnicodeString(ge.method())));
-                        dict->store(Value::stringVal(toUnicodeString("grpc_status_message")),
-                                    Value::stringVal(toUnicodeString(ge.grpcMessage())));
-                        dict->store(Value::stringVal(toUnicodeString("grpc_application_error")),
-                                    Value::boolVal(isAppStatus));
-                        Value exc = Value::exceptionVal(msg, exType, Value::nilVal(), detail);
-                        return exc;
-                    } catch (const std::exception& e) {
-                        auto exTypeOpt = vm.loadGlobal(toUnicodeString("RuntimeException"));
-                        Value exType = exTypeOpt.has_value() ? exTypeOpt.value() : Value::nilVal();
-                        Value msg = Value::stringVal(toUnicodeString(std::string(e.what())));
-                        Value exc = Value::exceptionVal(msg, exType);
-                        return exc;
-                    }
+                    if (isClientStreaming || isServerStreaming)
+                        resp = comm->callStreaming(method.name, reqArgs, isClientStreaming, isServerStreaming, timeout);
+                    else
+                        resp = comm->call(method.name, reqArgs, timeout);
+
+                    // a message with one field is that field, and one with none is nil
                     auto flattenResponse = [&](const Value& respVal) -> Value {
                         if (!isObjectInstance(respVal))
                             return respVal;
@@ -502,7 +510,38 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
                         return respVal;
                     };
                     return flattenResponse(resp);
-                }, mparams.size(), mparams, returns, paramDefaults);
+                  } catch (const GrpcStatusError& ge) {
+                      const bool isAppStatus =
+                          classifyGrpcStatus(ge.code()) == GrpcFailureKind::Application;
+                      auto exTypeOpt = vm.loadGlobal(toUnicodeString(grpcExceptionTypeName(ge.code())));
+                      Value exType = exTypeOpt.has_value() ? exTypeOpt.value() : Value::nilVal();
+                      Value msg = Value::stringVal(toUnicodeString(std::string(ge.what())));
+                      Value detail = Value::dictVal();
+                      ObjDict* dict = asDict(detail);
+                      dict->store(Value::stringVal(toUnicodeString("grpc_status_code")),
+                                  Value::intVal(static_cast<int64_t>(ge.code())));
+                      dict->store(Value::stringVal(toUnicodeString("grpc_status_name")),
+                                  Value::stringVal(toUnicodeString(grpcStatusCodeName(ge.code()))));
+                      dict->store(Value::stringVal(toUnicodeString("grpc_method")),
+                                  Value::stringVal(toUnicodeString(ge.method())));
+                      dict->store(Value::stringVal(toUnicodeString("grpc_status_message")),
+                                  Value::stringVal(toUnicodeString(ge.grpcMessage())));
+                      dict->store(Value::stringVal(toUnicodeString("grpc_application_error")),
+                                  Value::boolVal(isAppStatus));
+                      Value exc = Value::exceptionVal(msg, exType, Value::nilVal(), detail);
+                      return exc;
+                  } catch (const std::exception& e) {
+                      auto exTypeOpt = vm.loadGlobal(toUnicodeString("RuntimeException"));
+                      Value exType = exTypeOpt.has_value() ? exTypeOpt.value() : Value::nilVal();
+                      Value msg = Value::stringVal(toUnicodeString(std::string(e.what())));
+                      Value exc = Value::exceptionVal(msg, exType);
+                      return exc;
+                  }
+                }, mparams, returns, paramDefaults);
+            function->annotations.push_back(grpcAnnotation(svc, method));
+            function->doc = toUnicodeString(method.source.doc);
+            function->chunk->sourceName = toUnicodeString(method.source.file);
+            function->moduleType = moduleVal.weakRef();
         }
 
         mod->vars.store(svcType->name, serviceTypeVal, true);
@@ -510,10 +549,9 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
 }
 
 #ifdef ROXAL_ENABLE_GRPC
-void ModuleGrpc::addNativeMethod(ObjObjectType* type,
+ObjFunction* ModuleGrpc::addNativeMethod(ObjObjectType* type,
                                  const std::string& name,
                                  NativeFn fn,
-                                 size_t paramCount,
                                  const std::vector<std::optional<type::Type::FuncType::ParamType>>& params,
                                  const std::vector<ptr<type::Type>>& returnTypes,
                                  const std::vector<Value>& defaultValues)
@@ -534,16 +572,12 @@ void ModuleGrpc::addNativeMethod(ObjObjectType* type,
     of->ownerType = Value::objRef(type);
     of->fnType = FunctionType::Method;
     of->access = ast::Access::Public;
-    of->arity = static_cast<int>(paramCount);
+    of->arity = static_cast<int>(params.size());
     ptr<type::Type> t = make_ptr<type::Type>(type::BuiltinType::Func);
     t->func = type::Type::FuncType();
     t->func->isProc = false;
-    if (!params.empty())
-        t->func->params = params;
-    else
-        t->func->params.resize(paramCount);
-    if (!returnTypes.empty())
-        t->func->returnTypes = returnTypes;
+    t->func->params = params;
+    t->func->returnTypes = returnTypes;
     of->funcType = t;
 
     Value closure = Value::closureVal(fnVal);
@@ -553,6 +587,7 @@ void ModuleGrpc::addNativeMethod(ObjObjectType* type,
     m.access = ast::Access::Public;
     m.ownerType = Value::objRef(type);
     type->methods[toUnicodeString(name).hashCode()].overloads.push_back(m);
+    return of;
 }
 
 Value ModuleGrpc::makeServiceType(const std::string& serviceName)
@@ -565,6 +600,7 @@ Value ModuleGrpc::makeServiceType(const std::string& serviceName)
     prop.type = Value::typeSpecVal(ValueType::String);
     prop.initialValue = Value::stringVal(toUnicodeString(targetAddress));
     prop.ownerType = typeVal;
+    prop.access = ast::Access::Private;
     int32_t hash = prop.name.hashCode();
     type->properties.emplace(hash, prop);
     type->propertyOrder.push_back(hash);
@@ -575,6 +611,7 @@ Value ModuleGrpc::makeServiceType(const std::string& serviceName)
     propConn.type = Value::typeSpecVal(ValueType::Nil);
     propConn.initialValue = Value::nilVal();
     propConn.ownerType = typeVal;
+    propConn.access = ast::Access::Private;
     int32_t hconn = propConn.name.hashCode();
     type->properties.emplace(hconn, propConn);
     type->propertyOrder.push_back(hconn);
@@ -584,6 +621,7 @@ Value ModuleGrpc::makeServiceType(const std::string& serviceName)
     propTimeout.type = Value::typeSpecVal(ValueType::Int);
     propTimeout.initialValue = Value::intVal(-1);
     propTimeout.ownerType = typeVal;
+    propTimeout.access = ast::Access::Private;
     int32_t htimeout = propTimeout.name.hashCode();
     type->properties.emplace(htimeout, propTimeout);
     type->propertyOrder.push_back(htimeout);
@@ -593,6 +631,7 @@ Value ModuleGrpc::makeServiceType(const std::string& serviceName)
     propCh.type = Value::typeSpecVal(ValueType::Nil);
     propCh.initialValue = Value::nilVal();
     propCh.ownerType = typeVal;
+    propCh.access = ast::Access::Private;
     int32_t hch = propCh.name.hashCode();
     type->properties.emplace(hch, propCh);
     type->propertyOrder.push_back(hch);

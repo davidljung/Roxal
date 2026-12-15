@@ -1,0 +1,20 @@
+{"only a": 1}
+{}
+{}
+{"server": 1}
+from-server
+{}
+{}
+{"a": -20, "server": 1, "x": 10}
+2
+one
+42
+-3 minus three 3
+7 seven 7
+true
+true
+{"a": -20, "server": 1, "x": 10}
+seven
+A map can't hold nil: field named
+Expected dict for map field attrs
+In map field attrs: Expected string for field key

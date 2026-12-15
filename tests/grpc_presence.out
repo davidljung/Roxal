@@ -1,0 +1,27 @@
+nil nil nil nil 0
+empty: [] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+zeros: [limit ratio on note color] limit=0 ratio=0 on=false note= color=COLOR_UNSPECIFIED num=nil word=nil plain=0
+plain zero: [] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+from a dict: [limit] limit=0 ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+set: [limit note] limit=0 ratio=nil on=nil note=hi color=nil num=nil word=nil plain=0
+unset: [] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+no params: [] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+limit=0: [limit] limit=0 ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+limit=5: [limit] limit=5 ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+num: [num] limit=nil ratio=nil on=nil note=nil color=nil num=5 word=nil plain=0
+num zero: [num] limit=nil ratio=nil on=nil note=nil color=nil num=0 word=nil plain=0
+word: [word] limit=nil ratio=nil on=nil note=nil color=nil num=nil word= plain=0
+nested: [nested] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=nil plain=0
+changed: [word] limit=nil ratio=nil on=nil note=nil color=nil num=nil word=instead plain=0
+<type int>
+Only one of 'num' and 'word' can be set (oneof pick of PresenceRequest)
+again: [limit word] limit=0 ratio=nil on=nil note=nil color=nil num=nil word=w plain=0
+limit :int = nil accepts_nil=true
+ratio :real = nil accepts_nil=true
+on :bool = nil accepts_nil=true
+note :string = nil accepts_nil=true
+color :Color = nil accepts_nil=true
+num :int = nil accepts_nil=true
+word :string = nil accepts_nil=true
+nested :Nested = nil accepts_nil=true
+plain :int = 0 accepts_nil=false

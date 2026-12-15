@@ -308,8 +308,15 @@ std::vector<RemoteTypeDependency> collectRemoteTypeDependencies(const Value& act
             if (paramOpt.has_value() && paramOpt->type.has_value())
                 collectFromTypeInfo(paramOpt->type.value(), moduleValue);
         }
-        for (const auto& returnType : funcInfo.returnTypes)
-            collectFromTypeInfo(returnType, moduleValue);
+        // A return type's name is only descriptive: nothing resolves it on the
+        // server.  So one that isn't a name of the module (the type is nested,
+        // or local to a function) doesn't stand in the way.
+        for (const auto& returnType : funcInfo.returnTypes) {
+            bool unresolvable = returnType && returnType->obj.has_value()
+                && resolveNamedTypeFromModule(moduleValue, returnType->obj->name).isNil();
+            if (!unresolvable)
+                collectFromTypeInfo(returnType, moduleValue);
+        }
     };
 
     collectFromTypeInfo = [&](const ptr<type::Type>& typeInfo, const Value& moduleValue) {

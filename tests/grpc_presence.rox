@@ -1,0 +1,72 @@
+
+// A proto3 `optional` field, or a member of a oneof, can be told apart from
+// its default when it isn't set.  Unset is nil, both ways.  The server's
+// Presence replies with the names of the fields it sees as set, and with the
+// message as it came.
+import roxal_examples.*
+import inspect
+
+var svc = EverythingService("__GRPC_TEST_ADDR__", { 'timeout_ms': 2000 })
+
+proc show(what, reply):
+    var r = reply.echo
+    print("{what}: [{reply.given}] limit={r.limit} ratio={r.ratio} on={r.on} note={r.note} color={r.color} num={r.num} word={r.word} plain={r.plain}")
+
+proc send(what, message):
+    var reply = svc.Presence(request=message)
+    wait(for=reply)
+    show(what, reply)
+
+// Not set
+var m = PresenceRequest()
+print("{m.limit} {m.note} {m.color} {m.num} {m.plain}")
+send('empty', m)
+
+// Set to the default
+send('zeros', PresenceRequest(limit=0, ratio=0.0, on=false, note='', color=Color.COLOR_UNSPECIFIED))
+send('plain zero', PresenceRequest(plain=0))
+send('from a dict', PresenceRequest({ 'limit': 0, 'note': nil }))
+
+// Set, then unset again
+m.limit = 0
+m.note = 'hi'
+send('set', m)
+m.limit = nil
+m.note = nil
+send('unset', m)
+
+// As parameters of the call
+show('no params', svc.Presence())
+show('limit=0', svc.Presence(limit=0))
+show('limit=5', svc.Presence(limit=5))
+
+// Each member of a oneof
+send('num', PresenceRequest(num=5))
+send('num zero', PresenceRequest(num=0))
+send('word', PresenceRequest(word=''))
+send('nested', PresenceRequest(nested=Nested(note='in')))
+m.num = 1
+m.num = nil
+m.word = 'instead'
+send('changed', m)
+
+// A value is still converted to the field's type
+m.limit = 2.0
+print(typeof(m.limit))
+proc attempt(p):
+    try:
+        wait(for=svc.Presence(request=p))
+        print('sent')
+    except e:
+        print(e)
+attempt(PresenceRequest(num=1, word='a'))
+
+// What came back can be sent on, unset fields staying unset
+send('again', svc.Presence(limit=0, word='w').echo)
+
+for member in inspect.members(PresenceRequest):
+    if member.kind == 'field':
+        print("{member.name} :{member.declared_type} = {member.value} accepts_nil={member.accepts_nil}")
+
+// A field without `optional` is an ordinary int
+m.plain = nil
