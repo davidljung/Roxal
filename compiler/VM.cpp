@@ -10650,7 +10650,12 @@ std::pair<ExecutionStatus,Value> VM::execute(TimePoint deadline, size_t baseFram
                                                      peek(2*(entryCount-1-i))));
                 }
                 for(int i=0; i<entryCount*2;i++) pop();
-                push(Value::dictVal(entries));
+                try {
+                    push(Value::dictVal(entries));
+                } catch (std::exception& e) {
+                    runtimeError(e.what());
+                    return errorReturn;
+                }
                 break;
             }
             case OpCode::NewVector: {
@@ -12298,7 +12303,22 @@ bool VM::processContinuationDispatch()
 
     // Invoke handler - it may push another frame or finalize
     size_t contDepth = thread->nativeContinuationStack.size();
-    bool ok = cont.onComplete(*this, result);
+    bool ok = false;
+    // A C++ exception becomes a Roxal one, as for the native's own call -- and
+    // raised after the catch block, as in finishDeferredNativeCall.
+    bool threw = false;
+    std::string thrown;
+    try {
+        ok = cont.onComplete(*this, result);
+    } catch (std::exception& e) {
+        threw = true;
+        thrown = e.what();
+    }
+    if (threw) {
+        clearContinuation();
+        Value exc = Value::exceptionVal(Value::stringVal(toUnicodeString(thrown)));
+        return unwindToExceptionHandler(exc);
+    }
 
     // If handler pushed another callback frame for this continuation (next iteration),
     // continue. Use callbackFrameDepth to distinguish "this continuation's next iteration"

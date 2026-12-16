@@ -423,33 +423,37 @@ void ModuleGrpc::registerServices(Value moduleVal, const std::vector<ProtoAdapte
                         throw std::invalid_argument(method.name + " expects receiver plus parameters");
                     ActorInstance* self = asActorInstance(args[0]);
 
-                    std::vector<Value> given(requestArg + 1);
+                    // A list, on the stack: waiting lets the GC run, and it
+                    // wouldn't see values that only a C++ container holds.
+                    const Value givenList = Value::listVal(std::vector<Value>(requestArg + 1));
                     for (size_t i = 1; i < args.size(); ++i) {
-                        given[i] = args[i];
+                        Value arg = args[i];
                         // another call's result, perhaps
-                        given[i].awaitFuture();
-                        if (isException(given[i]))
-                            return given[i];
+                        arg.awaitFuture();
+                        if (isException(arg))
+                            return arg;
                         // only a client-streaming call consumes a signal
                         if (!isClientStreaming)
-                            given[i].resolveSignal();
+                            arg.resolveSignal();
+                        asList(givenList)->setElement(i, arg);
                     }
+                    auto given = [&](size_t i) { return asList(givenList)->getElement(i); };
 
                     // A whole request can also be given as the only positional
                     // argument (unless that could be the first field).
                     auto isRequest = [&](const Value& v) { return isObjectInstance(v) && v.is(requestTypeVal); };
-                    Value requestValue = given[requestArg];
-                    if (requestValue.isNil() && !fieldHashes.empty() && isRequest(given[1])
+                    Value requestValue = given(requestArg);
+                    if (requestValue.isNil() && !fieldHashes.empty() && isRequest(given(1))
                         && !requestType->properties.at(fieldHashes[0]).type.is(requestTypeVal, false))
-                        requestValue = given[1];
+                        requestValue = given(1);
 
                     if (requestValue.isNil()) {
                         requestValue = Value::objectInstanceVal(requestTypeVal);
                         ObjectInstance* inst = asObjectInstance(requestValue);
                         for (size_t i = 0; i < fieldHashes.size(); ++i)
-                            if (given[i + 1].isNonNil())
+                            if (given(i + 1).isNonNil())
                                 inst->assignProperty(fieldHashes[i], requestType->properties.at(fieldHashes[i])
-                                                                         .convert(given[i + 1], /*strict=*/false));
+                                                                         .convert(given(i + 1), /*strict=*/false));
                     }
                     else if (!isRequest(requestValue))
                         throw std::invalid_argument(method.name + " expects a " + toUTF8StdString(requestType->name)

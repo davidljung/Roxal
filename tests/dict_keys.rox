@@ -1,0 +1,53 @@
+
+// A dict key is a string, a number, a bool or an enum value, and one dict can
+// have keys of several kinds.
+type Color enum:
+    RED
+    GREEN
+type Size enum:
+    SMALL
+    LARGE
+
+var d = { 'name': 1, 7: 2, true: 3, false: 4, Color.RED: 5, Size.SMALL: 6, 2.5: 7 }
+print(d)
+print(d['name'] + d[7] + d[true] + d[false] + d[Color.RED] + d[Size.SMALL] + d[2.5])
+
+// Kinds are told apart: true isn't 1, and an enum value isn't its number
+d = { 1: 'int', true: 'bool', '1': 'string', Size.LARGE: 'enum' }
+print(d)
+print("{d[1]} {d[true]} {d['1']} {d[Size.LARGE]}")
+
+// Numbers are the same key if they are equal
+d = { 1: 'a' }
+d[1.0] = 'b'
+d[byte(1)] = 'c'
+print(d)
+d = { 9007199254740993: 'odd', 9007199254740992.0: 'even' }
+print(len(d))
+
+// A key that isn't there is just not there, whatever its kind
+d = { 'a': 1 }
+print(5 in d)
+print(true in d)
+print(Color.RED in d)
+print([1] in d)
+print(nil in d)
+print('a' in d)
+
+// Two strings whose hashes are the same
+d = { 'aaf': 'first', 'abA': 'second' }
+print(d)
+print(d['aaf'])
+
+// Equality and merging
+print({ true: 1, 'x': 2 } == { 'x': 2, true: 1 })
+print({ true: 1 } == { 1: 1 })
+print({ true: 1, 5: 2 } | { 'x': 3, 5: 4 })
+print({ true: 1, 5: 2 } & { true: 3, 'x': 4 })
+
+// They survive a copy
+print(deserialize(serialize({ true: 1, 2: 'b', 'c': Color.RED })))
+for [k, v] in { false: 'no', 3: 'three' }:
+    print("{k} {v}")
+
+d[[1, 2]] = 3

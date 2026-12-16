@@ -1,0 +1,58 @@
+
+// to_json() stopped at getters and waits while collections run, and while the
+// getters replace what is being written: it writes each list and dict as it
+// was when it got to it, and loses nothing.
+type Source actor:
+    func item(n :int) -> list:
+        return [n, [n + 1], { 'n': n + 2 }]
+var source = Source()
+
+type Part object:
+    var n :int = 0
+    var items :list = []
+    var churn :int :
+        get:
+            // drop what is (or was) being written, then collect
+            items = [n, 'new']
+            var garbage = []
+            for i in range(0..<50):
+                garbage.append([i, { 'i': [i] }])
+            gc()
+            wait(ms=1)
+            return len(garbage)
+    var fetched :list :
+        get:
+            gc()
+            return source.item(n)
+
+func make(n):
+    return Part(n=n, items=[[n], { 'k': [n, n] }])
+
+func compact(x):
+    return to_json(x, indent=false)
+
+var parts = [make(1), { 'deep': [make(2), source.item(10)] }, make(3)]
+var first = compact(parts)
+print(first)
+// and again, many times
+var same = 0
+for i in range(0..<20):
+    if compact([make(1), { 'deep': [make(2), source.item(10)] }, make(3)]) == first:
+        same = same + 1
+print(same)
+
+// A getter that replaces the list it is in, after changing it
+type Owner object:
+    var held :list = []
+var owner = Owner()
+type Replacer object:
+    var x :int :
+        get:
+            if len(owner.held) == 3:
+                owner.held[2] = nil
+            owner.held = ['replaced']
+            gc()
+            return 1
+owner.held = [[1], Replacer(), [2, [3]]]
+print(compact(owner))
+print(compact(owner))

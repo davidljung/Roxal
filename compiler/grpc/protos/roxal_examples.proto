@@ -50,6 +50,7 @@ message Everything {
   map<string, Nested> named = 31;
   map<int32, Nested> numbered = 32;
   map<string, Color> shades = 33;
+  map<bool, string> answers = 34;
 
   // Types declared inside the message: Everything.Level, Everything.Detail,
   // Everything.Detail.Part.

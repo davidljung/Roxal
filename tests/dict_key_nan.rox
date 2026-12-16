@@ -1,0 +1,7 @@
+
+// NaN equals nothing, so it would never be found again
+import math
+var nan = math.sqrt(-1.0)
+print(nan in { 1: 2, 3: 4 })
+var d = {}
+d[nan] = 1

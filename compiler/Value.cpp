@@ -341,7 +341,10 @@ Value Value::dictVal()
 
 Value Value::dictVal(const std::vector<std::pair<Value,Value>>& entries)
 {
-    return Value::objVal(newDictObj(entries));
+    Value dict = dictVal();   // owned before anything below can throw
+    for (const auto& [key, value] : entries)
+        asDict(dict)->store(key, value);
+    return dict;
 }
 
 Value Value::vectorVal()
@@ -3225,10 +3228,6 @@ Value roxal::greater(Value l, Value r)
             auto lstr = asStringObj(l);
             auto rstr = asStringObj(r);
 
-            // if lhs & rhs are the same string, one is not greater than the other
-            if (lstr->hash == rstr->hash)
-                return Value::falseVal();
-
             return Value::boolVal(lstr->s.compareCodePointOrder(rstr->s) > 0);
         }
     }
@@ -3273,10 +3272,6 @@ Value roxal::less(Value l, Value r)
         if (isString(l) && isString(r)) {
             auto lstr = asStringObj(l);
             auto rstr = asStringObj(r);
-
-            // if lhs & rhs are the same string, one is not less than the other
-            if (lstr->hash == rstr->hash)
-                return Value::falseVal();
 
             return Value::boolVal(lstr->s.compareCodePointOrder(rstr->s) < 0);
         }

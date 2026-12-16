@@ -147,7 +147,9 @@ protected:
     ///
     /// If the parent is not const or has no snapshot token, this simply returns
     /// the child with transitive const propagation (no MVCC overhead).
+public:
     static Value resolveConstChildValue(const Value& parent, const Value& child);
+protected:
 
     void setVM(VM& vm) { vm_ = vm; }
 

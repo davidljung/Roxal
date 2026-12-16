@@ -19,6 +19,11 @@ func clone(v):
 func wait(duration=nil, s:int=0, ms:int=0, us:int=0, ns:int=0, for=nil):
   """wait for duration (time quantity or numeric seconds) or legacy s/ms/us/ns fields, then optionally await a single future; returns nil for pure delay, the resolved value for a future, or the supplied nonfuture value after any delay; do not mix duration with s/ms/us/ns"""
 
+// What a future resolves to.  Native code that has to wait partway through its
+// work calls this: the wait is then Roxal's, which yields and raises as usual.
+func _awaited(future):
+  return wait(for=future)
+
 @builtin
 func is_ready(future) -> bool:
   """return true when future has produced its value without blocking"""
@@ -137,7 +142,8 @@ func rshift(v:int, n:int) -> int:
 
 @builtin
 func to_json(value, indent:bool=true) -> string:
-  """convert value to JSON string; pretty if indent is true"""
+  """convert value to JSON string; pretty if indent is true.  An object is
+  written as its public properties, and an enum value as its label"""
 
 @builtin
 func from_json(json:string):

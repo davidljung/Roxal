@@ -1,0 +1,24 @@
+{"x": 1, "color": "GREEN", "kind": "point"}
+{"name": "shape", "at": {"x": 1, "color": "GREEN", "kind": "point"}, "others": [{"x": 2, "color": "GREEN", "kind": "point"}, null, {"p": {"x": 3, "color": "GREEN", "kind": "point"}}]}
+["RED", {"c": "GREEN"}]
+{"height": 3, "width": 2, "area": 6, "label": "crate"}
+{"height": 3, "width": 2, "area": 6, "label": "crate"}
+{"name": "shape", "at": {"x": 1, "color": "GREEN", "kind": "point"}, "others": [1, [2, 3]]}
+{"n": 5000000000, "m": -9007199254740992}
+true
+[1000, 2.5]
+[{"x": 7, "color": "GREEN", "kind": "point"}, {"x": 7, "color": "GREEN", "kind": "point"}]
+to_json: dict key 1 isn't a string
+to_json: unsupported type vector
+to_json: a value that contains itself can't be JSON
+no value
+to_json: unsupported type vector
+[{"waited": 42, "inner": "{\"a\": 1, \"b\": 2}"}, {"a": 1, "b": 2}]
+{"future": 42}
+no source
+["{"a": 1, "b": 2}", "{"a": 1, "b": 2}"]
+{
+  "a": 1,
+  "b": 2
+}
+done

@@ -2734,18 +2734,6 @@ unique_ptr<ObjDict, UnreleasedObj> roxal::newDictObj()
     #endif
 }
 
-unique_ptr<ObjDict, UnreleasedObj> roxal::newDictObj(const std::vector<std::pair<Value,Value>>& entries)
-{
-    #ifdef DEBUG_BUILD
-    auto d = newObj<ObjDict>(__func__, __FILE__, __LINE__);
-    #else
-    auto d = newObj<ObjDict>();
-    #endif
-    for(const auto& entry : entries)
-        d->store(entry.first, entry.second);
-    return d;
-}
-
 unique_ptr<Obj, UnreleasedObj> ObjDict::clone(roxal::ptr<CloneContext> ctx) const
 {
     // Check if already cloned (preserves shared references and handles cycles)
@@ -2782,8 +2770,90 @@ unique_ptr<Obj, UnreleasedObj> ObjDict::shallowClone() const
     return newd;
 }
 
+namespace {
+
+// The kinds of key, in the order KeyLess has them.
+enum class KeyKind { Bool, Number, Enum, String, None };
+
+KeyKind keyKind(const Value& value)
+{
+    if (value.isBool())
+        return KeyKind::Bool;
+    if (value.isEnum())
+        return KeyKind::Enum;
+    if (value.isNumber())
+        return KeyKind::Number;
+    return isString(value) ? KeyKind::String : KeyKind::None;
+}
+
+// Exact, where converting the int to a real would make some unequal numbers
+// equal.
+bool lessThan(int64_t i, double r)
+{
+    constexpr double limit = 9223372036854775808.0;   // 2^63
+    if (r >= limit) return true;
+    if (r < -limit) return false;
+    const int64_t whole = static_cast<int64_t>(r);    // towards 0
+    return i != whole ? i < whole : r > static_cast<double>(whole);
+}
+
+bool lessThan(double r, int64_t i)
+{
+    constexpr double limit = 9223372036854775808.0;
+    if (r >= limit) return false;
+    if (r < -limit) return true;
+    const int64_t whole = static_cast<int64_t>(r);
+    return i != whole ? whole < i : r < static_cast<double>(whole);
+}
+
+void requireKey(const Value& value)
+{
+    if (ObjDict::isKey(value))
+        return;
+    if (value.isReal())
+        throw std::invalid_argument("NaN can't be a dict key");
+    throw std::invalid_argument("Dict key must be a string, number, bool or enum value, not " + value.typeName());
+}
+
+} // namespace
+
+bool ObjDict::isKey(const Value& value)
+{
+    return keyKind(value) != KeyKind::None && !(value.isReal() && std::isnan(value.asReal()));
+}
+
+bool ObjDict::KeyLess::operator()(const Value& lhs, const Value& rhs) const
+{
+    const KeyKind kind = keyKind(lhs);
+    if (const KeyKind rhsKind = keyKind(rhs); kind != rhsKind)
+        return kind < rhsKind;
+    switch (kind) {
+        case KeyKind::Bool:
+            return !lhs.asBool() && rhs.asBool();
+        case KeyKind::Number:
+            if (lhs.isReal())
+                return rhs.isReal() ? lhs.asReal() < rhs.asReal() : lessThan(lhs.asReal(), rhs.asInt());
+            return rhs.isReal() ? lessThan(lhs.asInt(), rhs.asReal()) : lhs.asInt() < rhs.asInt();
+        case KeyKind::Enum:
+            return std::pair(lhs.enumTypeId(), lhs.asEnum()) < std::pair(rhs.enumTypeId(), rhs.asEnum());
+        case KeyKind::String: {
+            // By hash first, as that is quick.  Different strings can have the
+            // same one.
+            const ObjString* l = asStringObj(lhs);
+            const ObjString* r = asStringObj(rhs);
+            if (l == r)
+                return false;
+            return l->hash != r->hash ? l->hash < r->hash : l->s.compareCodePointOrder(r->s) < 0;
+        }
+        case KeyKind::None:
+            break;
+    }
+    return false;
+}
+
 void ObjDict::store(const Value& key, const Value& val)
 {
+    requireKey(key);
     ensureMutable();
     CowGuard guard(control);
     if (guard.active()) saveVersion();
@@ -2800,10 +2870,11 @@ void ObjDict::erase(const Value& key)
     CowGuard guard(control);
     if (guard.active()) saveVersion();
     ensureUnique();
-    auto it = data_->entries.find(key);
+    auto it = isKey(key) ? data_->entries.find(key) : data_->entries.end();
     if (it != data_->entries.end()) {
+        const KeyLess less;
+        std::erase_if(data_->m_keys, [&](const Value& k) { return !less(k, key) && !less(key, k); });
         data_->entries.erase(it);
-        data_->m_keys.erase(std::remove(data_->m_keys.begin(), data_->m_keys.end(), key), data_->m_keys.end());
     }
     if (guard.active()) control->writeEpoch.store(globalWriteEpoch.fetch_add(1, std::memory_order_relaxed), std::memory_order_release);
 }
@@ -2875,6 +2946,7 @@ void ObjDict::read(std::istream& in, roxal::ptr<SerializationContext> ctx)
     for(uint32_t i=0;i<len;i++) {
         Value k = readValue(in, ctx);
         Value v = readValue(in, ctx);
+        requireKey(k);
         data_->m_keys.push_back(k);
         data_->entries[k] = v;
     }

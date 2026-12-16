@@ -1,0 +1,112 @@
+
+// to_json() of objects: their public properties, in the order declared, and
+// then those with accessors
+type Color enum:
+    RED
+    GREEN
+
+type Point object:
+    var x :int = 1
+    var color :Color = Color.GREEN
+    const kind = 'point'
+    private var secret = 9
+
+type Shape object:
+    var name :string = 'shape'
+    var at :Point = Point()
+    var others :list = []
+
+print(to_json(Point(), indent=false))
+print(to_json(Shape(others=[Point(x=2), nil, { 'p': Point(x=3) }]), indent=false))
+print(to_json([Color.RED, { 'c': Color.GREEN }], indent=false))
+
+// One with accessors is what its getter gives
+type Box object:
+    var width :int = 2:
+        get:
+            return _width
+        set:
+            _width = value
+    var height :int = 3
+    var area :int :
+        get:
+            return _width * height
+type Crate object extends Box:
+    var label :string = 'crate'
+var crate = Crate()
+crate.width = 5
+print(to_json(crate, indent=false))
+
+// Declared as its parent's type, it is still what it is
+var box :Box = crate
+print(to_json(box, indent=false))
+
+// A const object, as it is from there
+const fixed = Shape(others=[1, [2, 3]])
+print(to_json(fixed, indent=false))
+
+// Ints of any size, there and back
+var big = { 'n': 5000000000, 'm': -9007199254740992 }
+print(to_json(big, indent=false))
+print(from_json(to_json(big)) == big)
+print(from_json('[1e3, 2.5]'))
+
+// The same object twice is fine
+var p = Point(x=7)
+print(to_json([p, p], indent=false))
+
+proc attempt(value):
+    try:
+        print(to_json(value, indent=false))
+    except e:
+        print(e)
+
+// What can't be JSON
+attempt({ 1: 'a' })
+attempt(vector([1.0, 2.0]))
+type Node object:
+    var next = nil
+var node = Node()
+node.next = Node(next=[node])
+attempt(node)
+type Bad object:
+    var v :int :
+        get:
+            raise "no value"
+attempt(Bad())
+// ... also after a getter has run
+type Late object:
+    var a :int :
+        get:
+            return 1
+    var b :int :
+        get:
+            return 2
+type Holder object:
+    var late = Late()
+    var bad = vector([1.0])
+attempt(Holder())
+
+// A getter can do what any method can
+type Source actor:
+    func value() -> int:
+        return 42
+    func fail() -> int:
+        raise "no source"
+var source = Source()
+type Busy object:
+    var waited :int :
+        get:
+            wait(ms=5)
+            return source.value()
+    var inner :string :
+        get:
+            return to_json(Late(), indent=false)
+print(to_json([Busy(), Late()], indent=false))
+print(to_json({ 'future': source.value() }, indent=false))
+attempt([source.fail()])
+func compact(x):
+    return to_json(x, indent=false)
+print([Late(), Late()].map(compact))
+print(to_json(Late()))
+print('done')

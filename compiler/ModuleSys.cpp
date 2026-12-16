@@ -5560,10 +5560,16 @@ Value ModuleSys::rshift_builtin(VM& vm, ArgsView args)
 // so dict insertion order (preserved by ObjDict::items()) survives to the
 // emitted text. Supports JSON (default) and JSON5 (unquoted identifier keys,
 // NaN/Infinity literals) output.
+//
+// A property with a getter is written as what the getter gives, and a future as
+// what it resolves to.  Running the one and waiting for the other is up to the
+// caller: start() and resume() stop there, and resume() takes the result.  So
+// where it is in the value is data (`open`), rather than C++ recursion.  The GC
+// doesn't see that data: the caller roots held() while it is stopped.
 struct JsonWriter {
-    std::string& out;
-    bool indent;   // pretty-print with newlines + 2-space indent
-    bool json5;    // emit unquoted identifier keys; emit NaN/Infinity literals
+    std::string out {};
+    bool indent { false };   // pretty-print with newlines + 2-space indent
+    bool json5 { false };    // emit unquoted identifier keys; emit NaN/Infinity literals
 
     static bool isIdentifier(const std::string& s) {
         if(s.empty()) return false;
@@ -5641,7 +5647,103 @@ struct JsonWriter {
         }
     }
 
-    void writeValue(const Value& v, int depth) {
+    // A public property of a type, which an object's JSON has in this order.
+    struct Field {
+        std::string name;
+        int32_t hash;
+        Value initialValue;       // for a const, which an object needn't hold
+        Value getter;             // the method to call for its value, or nil
+    };
+    struct TypeFields { Value type; std::vector<Field> fields; };
+    std::unordered_map<const ObjObjectType*, TypeFields> fieldsByType {};
+
+    // A list, dict or object that is partly written.
+    struct Container {
+        Value given;
+        Value value;              // the same, or for a list or dict a copy, which a getter can't change
+        std::vector<std::pair<Value,Value>> items;       // a dict's
+        const std::vector<Field>* fields;                // an object's
+        size_t count;
+        size_t next;              // the part to write next
+        char close;
+    };
+    std::vector<Container> open {};   // outermost first
+
+    // What it stopped at: a getter to call on an object, or (if nil) a future.
+    struct Stop { Value value; Value getter; };
+
+    // Write `v`, up to the first stop.  None means that it is all written.
+    std::optional<Stop> start(const Value& v) {
+        if(auto stop = begin(v))
+            return stop;
+        return run();
+    }
+    std::optional<Stop> resume(const Value& result) { return start(result); }
+
+    // The values that must be kept until resume().
+    Value held() const {
+        Value values = Value::listVal();
+        for(const auto& container : open) {
+            asList(values)->append(container.given);
+            asList(values)->append(container.value);
+        }
+        // these have the getters, and the initial values
+        for(const auto& [_, cached] : fieldsByType)
+            asList(values)->append(cached.type);
+        return values;
+    }
+
+private:
+    std::optional<Stop> run() {
+        while(!open.empty()) {
+            auto& c = open.back();
+            const int depth = int(open.size());
+            if(c.next == c.count) {
+                writeNewline();
+                writeIndent(depth - 1);
+                out += c.close;
+                open.pop_back();
+                continue;
+            }
+            if(c.next > 0) {
+                out += ',';
+                if(!indent) out += ' ';
+            }
+            writeNewline();
+            writeIndent(depth);
+            const size_t i = c.next++;
+            Value part;
+            if(c.fields) {
+                const Field& field = (*c.fields)[i];
+                writeKey(field.name);
+                out += ": ";
+                if(field.getter.isNonNil())
+                    return Stop { c.value, field.getter };
+                part = fieldValue(c.value, field);
+            } else if(isDict(c.value)) {
+                const auto& [key, value] = c.items[i];
+                if(!isString(key))
+                    throw std::runtime_error("to_json: dict key "+toString(key)+" isn't a string");
+                writeKey(toUTF8StdString(asStringObj(key)->s));
+                out += ": ";
+                part = BuiltinModule::resolveConstChildValue(c.value, value);
+            } else
+                part = BuiltinModule::resolveConstChildValue(c.value, asList(c.value)->getElement(i));
+            if(auto stop = begin(part))   // may add to `open`: c is no longer valid
+                return stop;
+        }
+        return std::nullopt;
+    }
+
+    // Write a simple value, or open a container for run() to write.
+    std::optional<Stop> begin(const Value& v) {
+        if(isFuture(v))
+            return Stop { v, Value::nilVal() };
+        writeStart(v);
+        return std::nullopt;
+    }
+
+    void writeStart(const Value& v) {
         switch(v.type()) {
             case ValueType::Nil:  out += "null"; return;
             case ValueType::Bool: out += v.asBool() ? "true" : "false"; return;
@@ -5649,74 +5751,96 @@ struct JsonWriter {
                 char buf[8]; snprintf(buf, sizeof buf, "%d", int(v.asByte()));
                 out += buf; return;
             }
-            case ValueType::Int: {
-                char buf[16]; snprintf(buf, sizeof buf, "%d", int(v.asInt()));
-                out += buf; return;
-            }
+            case ValueType::Int: out += std::to_string(v.asInt()); return;
+            case ValueType::Enum: writeStringRaw(toString(v)); return;   // its label
             case ValueType::Real: writeNumber(v.asReal()); return;
             case ValueType::String: writeStringRaw(toUTF8StdString(asStringObj(v)->s)); return;
             case ValueType::List: {
-                ObjList* lst = asList(v);
-                int n = lst->length();
-                if(n == 0) { out += "[]"; return; }
-                out += '[';
-                writeNewline();
-                int nDepth = depth + 1;
-                for(int i=0;i<n;++i) {
-                    writeIndent(nDepth);
-                    writeValue(lst->getElement(i), nDepth);
-                    if(i+1 < n) {
-                        out += ',';
-                        if(indent) out += '\n';
-                        else       out += ' ';
-                    }
-                }
-                writeNewline();
-                writeIndent(depth);
-                out += ']';
+                // const is already a snapshot
+                Value list = v.isConst() ? v : Value::objVal(asList(v)->shallowClone());
+                openContainer(v, '[', { v, list, {}, nullptr, size_t(asList(list)->length()), 0, ']' });
                 return;
             }
             case ValueType::Dict: {
-                const auto items = asDict(v)->items();
-                if(items.empty()) { out += "{}"; return; }
-                out += '{';
-                writeNewline();
-                int nDepth = depth + 1;
-                for(size_t i=0;i<items.size();++i) {
-                    const auto& kv = items[i];
-                    if(!isString(kv.first))
-                        throw std::runtime_error("dict key not string");
-                    writeIndent(nDepth);
-                    writeKey(toUTF8StdString(asStringObj(kv.first)->s));
-                    out += ": ";
-                    writeValue(kv.second, nDepth);
-                    if(i+1 < items.size()) {
-                        out += ',';
-                        if(indent) out += '\n';
-                        else       out += ' ';
-                    }
-                }
-                writeNewline();
-                writeIndent(depth);
-                out += '}';
+                Value dict = v.isConst() ? v : Value::objVal(asDict(v)->shallowClone());
+                auto items = asDict(dict)->items();
+                const size_t count = items.size();
+                openContainer(v, '{', { v, dict, std::move(items), nullptr, count, 0, '}' });
                 return;
             }
             default:
                 if(isObjectInstance(v) || isActorInstance(v)) {
-                    writeValue(toType(ValueType::Dict, v, false), depth);
+                    const Value type = isObjectInstance(v) ? asObjectInstance(v)->instanceType
+                                                           : asActorInstance(v)->instanceType;
+                    const auto& fields = fieldsOfType(asObjectType(type));
+                    openContainer(v, '{', { v, v, {}, &fields, fields.size(), 0, '}' });
                     return;
                 }
-                throw std::runtime_error("unsupported type for to_json");
+                throw std::runtime_error("to_json: unsupported type "+v.typeName());
         }
+    }
+
+    void openContainer(const Value& v, char first, Container container) {
+        out += first;
+        if(container.count == 0) {
+            out += container.close;
+            return;
+        }
+        for(const auto& c : open)
+            if(c.given.asObj() == v.asObj())
+                throw std::runtime_error("to_json: a value that contains itself can't be JSON");
+        open.push_back(std::move(container));
+    }
+
+    const std::vector<Field>& fieldsOfType(ObjObjectType* type) {
+        auto [it, isNew] = fieldsByType.try_emplace(type);
+        auto& [typeValue, fields] = it->second;
+        if(isNew) {
+            typeValue = Value::objRef(type);
+            for(const auto& member : fieldsOf(type)) {
+                // A property with accessors is stored, if at all, under another name.
+                const int32_t getterHash = (ustring("__get_") + member.name).hashCode();
+                Value getter = Value::nilVal();
+                for(ObjObjectType* t = type; t && getter.isNil(); t = isObjectType(t->superType) ? asObjectType(t->superType) : nullptr)
+                    if(const auto* method = t->firstOverload(getterHash))
+                        getter = method->closure;
+                if(getter.isNil() && !type->properties.contains(member.name.hashCode()))
+                    continue;   // can only be set
+                fields.push_back({ toUTF8StdString(member.name), member.name.hashCode(), member.value, getter });
+            }
+        }
+        return fields;
+    }
+
+    static Value fieldValue(const Value& object, const Field& field) {
+        // as const: only reading
+        const ObjectInstance* instance = isObjectInstance(object) ? asObjectInstance(object) : nullptr;
+        const ActorInstance* actor = instance ? nullptr : asActorInstance(object);
+        const auto* property = instance ? instance->findProperty(field.hash) : actor->findProperty(field.hash);
+        return BuiltinModule::resolveConstChildValue(object, property ? property->value : field.initialValue);
     }
 };
 
 std::string roxal::sysToJson(const Value& v)
 {
-    std::string out;
-    JsonWriter w{out, false, false};
-    w.writeValue(v, 0);
-    return out;
+    JsonWriter writer;
+    auto stop = writer.start(v);
+    while(stop) {
+        const Value kept = writer.held();   // on the stack, where the GC sees it
+        Value result = stop->value;
+        if(stop->getter.isNonNil()) {
+            auto [status, value] = VM::instance().invokeMethod(stop->value, asFunction(asClosure(stop->getter)->function)->name, {});
+            if(status != ExecutionStatus::OK)
+                throw std::runtime_error("to_json: a property's getter failed");
+            result = value;
+        } else {
+            result.awaitFuture();
+            if(isException(result))
+                throw std::runtime_error("to_json: "+toString(asException(result)->message));
+        }
+        stop = writer.resume(result);
+    }
+    return std::move(writer.out);
 }
 
 Value ModuleSys::to_json_builtin(VM& vm, ArgsView args)
@@ -5732,10 +5856,38 @@ Value ModuleSys::to_json_builtin(VM& vm, ArgsView args)
     if(args.size() >= 3)
         json5 = toType(ValueType::Bool, args[2], false).asBool();
 
-    std::string out;
-    JsonWriter w{out, indent, json5};
-    w.writeValue(args[0], 0);
-    return Value::stringVal(toUnicodeString(out));
+    auto writer = make_ptr<JsonWriter>();
+    writer->indent = indent;
+    writer->json5 = json5;
+    const auto stop = writer->start(args[0]);
+    if(!stop)
+        return Value::stringVal(toUnicodeString(writer->out));
+
+    // Getters and waits run as ordinary calls from here, so that they can yield
+    // and raise (see inspect.call).  The result of each continues the writing.
+    auto callFor = [](VM& vm, const JsonWriter::Stop& stop) {
+        if(stop.getter.isNonNil())
+            return vm.pushContinuationCall(asClosure(stop.getter), {}, {}, stop.value);
+        Value awaited = asModuleType(vm.getBuiltinModuleType(toUnicodeString("sys")))->vars.load(toUnicodeString("_awaited")).value();
+        return vm.pushContinuationCall(asClosure(awaited), { stop.value });
+    };
+    auto& cont = vm.thread->pushContinuation();
+    cont.state = writer->held();
+    cont.resultSlotIndex = -1;
+    cont.onComplete = [callFor, writer = ptr<JsonWriter>(std::move(writer))](VM& vm, Value result) -> bool {
+        const auto stop = writer->resume(result);
+        if(!stop) {
+            vm.push(Value::stringVal(toUnicodeString(writer->out)));
+            return true;
+        }
+        vm.thread->currentContinuation().state = writer->held();
+        return callFor(vm, *stop);
+    };
+    if(!callFor(vm, *stop)) {
+        vm.clearContinuation();
+        throw std::runtime_error("to_json: could not call a property's getter");
+    }
+    return Value::nilVal();
 }
 
 static Value jsonToValue(const json11::Json& j) {
@@ -5745,8 +5897,9 @@ static Value jsonToValue(const json11::Json& j) {
         case Json::BOOL: return Value::boolVal(j.bool_value());
         case Json::NUMBER: {
             double n = j.number_value();
-            if(std::floor(n) == n && n >= std::numeric_limits<int32_t>::min() && n <= std::numeric_limits<int32_t>::max())
-                return Value::intVal(static_cast<int32_t>(n));
+            constexpr double exact = 9007199254740992.0;   // 2^53: beyond, a real doesn't have every int
+            if(std::floor(n) == n && std::abs(n) <= exact)
+                return Value::intVal(static_cast<int64_t>(n));
             return Value::realVal(n);
         }
         case Json::STRING: return Value::stringVal(toUnicodeString(j.string_value()));

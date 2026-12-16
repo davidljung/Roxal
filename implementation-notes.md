@@ -2753,6 +2753,15 @@ Operations that can block the thread:
 - Future awaiting: Polls/waits for resolution
 - Actor method calls: Cross-thread calls return futures
 
+A native that has to call Roxal code, or wait, partway through its work must not
+do either itself: a nested `execute()` or a blocking wait can't yield, so it
+overruns the slice. It pushes a continuation, and its `onComplete` goes on with
+the result (`list.map`, `inspect.call`, `to_json`); to wait, the call it pushes
+is to `sys._awaited(future)`. What it still needs meanwhile goes in the
+continuation's `state`, which is traced with the thread: state captured by
+`onComplete` is not, and a typed root can't be made inside a slice. A C++
+exception from `onComplete` is raised as a Roxal one.
+
 Blocked threads yield at the deadline and resume when the blocking condition
 clears or time elapses.
 

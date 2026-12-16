@@ -1,0 +1,20 @@
+
+// Ordering strings, whatever their hashes: the first two pairs below differ
+// but have the same hash.
+proc compare(a :string, b :string):
+    print("{a < b} {a > b} {a <= b} {a >= b} {a == b} {a != b}")
+
+compare('aaf', 'abA')
+compare('abA', 'aaf')
+
+// Of a long string, not every character counts for the hash
+var long = 'x'
+for i in range(0..<7):
+    long = long + long
+compare(long + 'xA' + long, long + 'xB' + long)
+compare(long + 'xB' + long, long + 'xA' + long)
+
+compare('same', 'same')
+compare('a', 'aa')
+compare('', 'a')
+print(sorted(['b', 'abA', 'aaf', '', 'a']))

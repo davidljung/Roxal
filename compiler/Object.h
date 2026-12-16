@@ -867,16 +867,19 @@ std::string objListToString(const ObjList* ol);
 
 struct ObjDict : public Obj
 {
-    struct ValueComparitor
-    {
-        using is_transparent = std::true_type;
+    // What can be a key: a string, number, bool or enum value -- values that
+    // never change.  Not NaN, which equals nothing, itself included.
+    static bool isKey(const Value& value);
 
-        // standard comparison (between two instances of Type)
-        bool operator()(const Value& lhs, const Value& rhs) const { return less(lhs, rhs).asBool(); }
+    // An order of all keys, whatever their kinds (so not Roxal's `<`, which
+    // compares only like with like).  Numbers that are equal are the same key;
+    // keys of different kinds never are.
+    struct KeyLess {
+        bool operator()(const Value& lhs, const Value& rhs) const;
     };
 
     struct DictData {
-        std::map<Value,Value,ValueComparitor> entries;
+        std::map<Value,Value,KeyLess> entries;
         std::vector<Value> m_keys;
     };
 
@@ -888,10 +891,13 @@ struct ObjDict : public Obj
     }
 
     bool contains(const Value& key) const {
-        return (data_->entries.find(key) != data_->entries.end());
+        return isKey(key) && data_->entries.find(key) != data_->entries.end();
     }
 
+    // nil if there is no such key
     Value at(const Value& key) const {
+        if (!isKey(key))
+            return Value::nilVal();
         auto it = data_->entries.find(key);
         if (it != data_->entries.end())
             return it->second;
@@ -933,7 +939,7 @@ struct ObjDict : public Obj
         return keyvalues;
     }
 
-    void store(const Value& key, const Value& val);   // MVCC-guarded
+    void store(const Value& key, const Value& val);   // MVCC-guarded; throws if key can't be one
     void erase(const Value& key);                      // MVCC-guarded
 
     // Replace value for existing key without MVCC guards (for frozen snapshot caching)
@@ -970,7 +976,6 @@ inline bool isDict(const Value& v) { return isObjType(v, ObjType::Dict); }
 inline ObjDict* asDict(const Value& v) { return static_cast<ObjDict*>(v.asObj()); }
 
 unique_ptr<ObjDict, UnreleasedObj> newDictObj();
-unique_ptr<ObjDict, UnreleasedObj> newDictObj(const std::vector<std::pair<Value,Value>>& entries);
 
 std::string objDictToString(const ObjDict* od);
 

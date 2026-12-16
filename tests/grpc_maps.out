@@ -13,6 +13,7 @@ one
 7 seven 7
 true
 true
+{false: "no", true: "yes"}
 {"a": -20, "server": 1, "x": 10}
 seven
 A map can't hold nil: field named

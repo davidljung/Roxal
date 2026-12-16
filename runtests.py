@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import socket
+import signal
 import subprocess
 import argparse
 import fnmatch
@@ -200,7 +201,7 @@ tests = [
     'json5_writer', 'json5_nonfinite', 'json5_nonfinite_err',
     'json5_roundtrip',
     'byteops', 'bitwise', 'byte_int_bits', 'int64_promotion', 'int64_bounds', 'list_byte_concat', 'list_enum_concat',
-    'object_init', 'object_constructor_args', 'ctor_named_dict_arg', 'object_constructor_unknown_arg', 'object_constructor_arg_count',
+    'object_init', 'object_constructor_args', 'ctor_named_dict_arg', 'dict_keys', 'string_compare', 'dict_key_nil', 'dict_key_nan', 'json_objects', 'json_getter_gc', 'object_constructor_unknown_arg', 'object_constructor_arg_count',
     'object_inherit_is', 'object_downcast', 'object_ref_member_default',
     'star_init_basic', 'star_init_body_post_action', 'star_init_coexist',
     'star_init_inherited', 'star_init_empty',
@@ -1142,7 +1143,9 @@ compute_server_log = None
 compute_server_log_2 = None
 compute_test_addr = None
 compute_test_addr_2 = None
-generated_compute_tests = []
+generated_tests = []
+# So that the clean-up below also happens when the run is killed
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 compute_server_output = ""
 total_start_time = time.perf_counter()
 
@@ -1248,6 +1251,7 @@ try:
             with temp_handle:
                 temp_handle.write(source)
             run_testrox = temp_handle.name
+            generated_tests.append(run_testrox)
         if test in triton_tests or test in triton_real_tests:
             server = args.triton_url if test in triton_real_tests else TRITON_MOCK_ADDR
             repository = args.triton_repository if test in triton_real_tests else triton_mock_repo
@@ -1261,6 +1265,7 @@ try:
             with temp_handle:
                 temp_handle.write(source)
             run_testrox = temp_handle.name
+            generated_tests.append(run_testrox)
         if test in compute_server_tests:
             with open(testrox, 'r', encoding='utf-8') as handle:
                 source = handle.read()
@@ -1273,7 +1278,7 @@ try:
             with temp_handle:
                 temp_handle.write(source)
             run_testrox = temp_handle.name
-            generated_compute_tests.append(run_testrox)
+            generated_tests.append(run_testrox)
             if compute_server_log:
                 compute_server_offsets[compute_server_log.name] = os.path.getsize(compute_server_log.name)
             if compute_server_log_2:
@@ -1567,11 +1572,14 @@ try:
 except Exception as e:
     print('Exception: ' + str(e))
 finally:
-    for path in generated_compute_tests:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+    for path in generated_tests:
+        folder, name = os.path.split(path)
+        cache = os.path.join(folder, '.' + os.path.splitext(name)[0] + '.roc')
+        for generated in (path, cache):
+            try:
+                os.remove(generated)
+            except FileNotFoundError:
+                pass
     if compute_server_proc:
         compute_server_proc.terminate()
         try:

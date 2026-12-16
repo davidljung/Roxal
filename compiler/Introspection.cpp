@@ -262,6 +262,8 @@ std::optional<TypeMember> memberForAccessors(ObjObjectType* type, const ustring&
     return member;
 }
 
+} // namespace
+
 std::vector<TypeMember> fieldsOf(ObjObjectType* type)
 {
     std::vector<TypeMember> fields;
@@ -297,6 +299,8 @@ std::vector<TypeMember> fieldsOf(ObjObjectType* type)
         field.doc = memberDoc(type, field.name);
     return fields;
 }
+
+namespace {
 
 // The public methods of `type` and its parents, one member per name.
 std::vector<TypeMember> methodsOf(ObjObjectType* type)

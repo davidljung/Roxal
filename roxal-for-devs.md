@@ -44,6 +44,7 @@ Reference types:
     * A list that holds only `byte` values is stored packed (one byte per element) transparently, rather than boxed, making it an efficient blob for binary data.
   * `dict` - {key:value,key2:value2} - heterogeneous (hash, map)
     * insertion order preserved
+    * A key is a string, a number, a `bool` or an enum value, and one dict can have keys of several kinds. Anything else as a key is an error, as is NaN. Numbers that are equal are the same key (`1` and `1.0`); keys of different kinds are always different (`1`, `true` and `'1'`).
   * `object` - user-defined object type (aka class)
   * `actor` - user-defined actor type (similar to object type)
 
@@ -3120,7 +3121,7 @@ The functions in the sys module are always globally available (- as if `import s
 * `bytes_to_bits(bytes, msb_first=true)` - unpack a list of byte into a list of `bool` of length `8 * len(bytes)`. The `msb_first` flag matches `bits_to_bytes`.
 * `lshift(v, n)` - arithmetic left shift; `0 <= n < 64`. Equivalent to `v * 2^n` modulo 2^64.
 * `rshift(v, n)` - arithmetic right shift (sign-preserving); `0 <= n < 64`.
-* `to_json(value, indent=true, json5=false)` - convert value to a JSON string. With `json5=true` emits JSON5: object keys are unquoted when they look like ECMAScript identifiers (`[A-Za-z_$][A-Za-z0-9_$]*`), and non-finite numbers are written as the JSON5 literals `NaN`, `Infinity`, `-Infinity`. Dict insertion order is preserved in the output.
+* `to_json(value, indent=true, json5=false)` - convert value to a JSON string. With `json5=true` emits JSON5: object keys are unquoted when they look like ECMAScript identifiers (`[A-Za-z_$][A-Za-z0-9_$]*`), and non-finite numbers are written as the JSON5 literals `NaN`, `Infinity`, `-Infinity`. Dict insertion order is preserved in the output. An object is written as its public properties, calling the getters of those that have one, and an enum value as its label. Dict keys must be strings. A value that contains itself, or has no JSON form (a tensor, say), is an error.
 * `from_json(json)` - parse JSON or JSON5 string into a value (JSON5 is a strict superset of JSON). JSON5 inputs may use `//` and `/* */` comments, trailing commas, unquoted ECMAScript identifier keys, single-quoted strings, `\xNN` and line-continuation string escapes, leading `+`, leading `.5` and trailing `5.` numbers, hex literals (`0xFF`), and `Infinity` / `-Infinity` / `NaN`. Object key order from the source is preserved when round-tripping back through `to_json`. Comment preservation across a round trip is not supported.
 * `to_xml(value, indent=true, mode='auto')` - convert XML-shaped value to an XML string (requires build with `ROXAL_ENABLE_XML=ON`, otherwise raises at runtime)
 * `from_xml(xml, mode='compact', preserve_whitespace=false)` - parse XML string into a value (requires build with `ROXAL_ENABLE_XML=ON`, otherwise raises at runtime)

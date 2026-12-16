@@ -20,12 +20,13 @@ print(empty.named['server'].note)
 print(empty.numbered)
 print(empty.shades)
 
-// String and int keys; scalar, message and enum values
+// String, int and bool keys; scalar, message and enum values
 var sent = Everything(
     attrs={ 'x': 10, 'a': -20 },
     named={ 'first': Nested(note='one', count=1) },
     numbered={ 7: Nested(note='seven', count=7), -3: Nested(note='minus three', count=3) },
-    shades={ 'sky': Color.COLOR_BLUE, 'rose': Color.COLOR_RED })
+    shades={ 'sky': Color.COLOR_BLUE, 'rose': Color.COLOR_RED },
+    answers={ true: 'yes', false: 'no' })
 var got = svc.Echo(payload=sent).payload
 print(got.attrs)
 print(len(got.named))
@@ -35,6 +36,7 @@ for k in got.numbered:
     print("{k} {got.numbered[k].note} {got.numbered[k].count}")
 print(got.shades['sky'] == Color.COLOR_BLUE)
 print(got.shades['rose'] == Color.COLOR_RED)
+print(got.answers)
 
 // What came back can be sent again
 var again = svc.Reverse(payload=got).payload

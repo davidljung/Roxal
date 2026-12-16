@@ -80,6 +80,9 @@ struct TypeMember {
     std::string doc;   // Method: the first overload's
 };
 
+// The fields and consts among the public members of a type, as in membersOf().
+std::vector<TypeMember> fieldsOf(ObjObjectType* type);
+
 // The public members of a type, with those it inherits: fields and consts in
 // declaration order, the parent's first; methods, the parent's first and each
 // type's by line, then name; nested types by name; enum values by number.  A

@@ -1,0 +1,4 @@
+
+// A dict literal with a key that cannot be one is an error, not a crash
+print("before")
+var d = { "a": 1, nil: 2 }
